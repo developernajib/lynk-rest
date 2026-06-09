@@ -11,12 +11,12 @@ import (
 // owner.
 var ErrMissingOwner = errors.New("note requires an owner")
 
-// Note is the aggregate root. Fields are private so every mutation goes
-// through a method that maintains invariants and records events; state can
-// never be poked into an invalid shape from outside.
+// Note is the aggregate root. The id is assigned by the database
+// (AUTO_INCREMENT) when the repository inserts, so a freshly built Note has
+// id 0 until Create returns.
 type Note struct {
-	id        vo.NoteID
-	ownerID   string
+	id        int64
+	ownerID   int64
 	title     vo.Title
 	body      string
 	version   int64
@@ -26,37 +26,25 @@ type Note struct {
 	events []Event
 }
 
-// NewNote is the validating factory for a brand-new note. It records the
-// NoteCreated event; persistence publishes it through the outbox in the same
-// transaction.
-func NewNote(id vo.NoteID, ownerID string, title vo.Title, body string, now time.Time) (*Note, error) {
-	if ownerID == "" {
+// NewNote is the validating factory. It records no creation event: the id
+// does not exist until the insert, so the use case publishes NoteCreated
+// after Create, inside the same transaction.
+func NewNote(ownerID int64, title vo.Title, body string, now time.Time) (*Note, error) {
+	if ownerID <= 0 {
 		return nil, ErrMissingOwner
 	}
-
-	note := &Note{
-		id:        id,
+	return &Note{
 		ownerID:   ownerID,
 		title:     title,
 		body:      body,
 		version:   1,
 		createdAt: now,
 		updatedAt: now,
-	}
-	note.events = append(note.events, NoteCreated{
-		NoteID:     id.String(),
-		OwnerID:    ownerID,
-		Title:      title.String(),
-		Body:       body,
-		OccurredAt: now,
-	})
-	return note, nil
+	}, nil
 }
 
-// NoteFromState rehydrates a note loaded from storage. It deliberately skips
-// validation and raises no events: the stored state was validated when it
-// was written, and loading is not a domain fact.
-func NoteFromState(id vo.NoteID, ownerID string, title vo.Title, body string, version int64, createdAt, updatedAt time.Time) *Note {
+// NoteFromState rehydrates without validation or events.
+func NoteFromState(id, ownerID int64, title vo.Title, body string, version int64, createdAt, updatedAt time.Time) *Note {
 	return &Note{
 		id:        id,
 		ownerID:   ownerID,
@@ -68,15 +56,18 @@ func NoteFromState(id vo.NoteID, ownerID string, title vo.Title, body string, ve
 	}
 }
 
-// Update applies a new title and body, bumping updatedAt and recording the
-// event. The version is bumped by the repository's guarded UPDATE, not here,
-// so the in-memory value always mirrors what the database proved.
+// AssignID stores the database-assigned id; called by the repository after
+// the insert only.
+func (n *Note) AssignID(id int64) { n.id = id }
+
+// Update applies a new title and body and records the event (the id is
+// known here, unlike at creation).
 func (n *Note) Update(title vo.Title, body string, now time.Time) {
 	n.title = title
 	n.body = body
 	n.updatedAt = now
 	n.events = append(n.events, NoteUpdated{
-		NoteID:     n.id.String(),
+		NoteID:     n.id,
 		Title:      title.String(),
 		Body:       body,
 		Version:    n.version + 1,
@@ -85,23 +76,21 @@ func (n *Note) Update(title vo.Title, body string, now time.Time) {
 }
 
 // BumpVersion mirrors the database's version increment after a successful
-// guarded UPDATE, so the aggregate the caller holds (and returns to the
-// client) reflects the persisted version. Called by the repository only.
+// guarded UPDATE. Called by the repository only.
 func (n *Note) BumpVersion() { n.version++ }
 
-// PullEvents returns and clears the recorded events; called by the use case
-// after a successful save so each event publishes exactly once.
+// PullEvents returns and clears the recorded events after a successful save.
 func (n *Note) PullEvents() []Event {
 	events := n.events
 	n.events = nil
 	return events
 }
 
-// ID returns the note id.
-func (n *Note) ID() vo.NoteID { return n.id }
+// ID returns the note id (0 before the first save).
+func (n *Note) ID() int64 { return n.id }
 
 // OwnerID returns the owning user.
-func (n *Note) OwnerID() string { return n.ownerID }
+func (n *Note) OwnerID() int64 { return n.ownerID }
 
 // Title returns the current title.
 func (n *Note) Title() vo.Title { return n.title }

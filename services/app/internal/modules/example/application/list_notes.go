@@ -16,9 +16,9 @@ func NewListNotes(notes domain.NoteRepository) *ListNotes {
 	return &ListNotes{notes: notes}
 }
 
-// Execute pages the owner's notes, newest first. Limits are clamped here as
-// defense in depth even though protovalidate already bounds them at the edge.
-func (uc *ListNotes) Execute(ctx context.Context, ownerID string, limit, offset int32) ([]*domain.Note, error) {
+// Execute pages the owner's notes, newest first, clamping limits as defense
+// in depth behind the handler's validation.
+func (uc *ListNotes) Execute(ctx context.Context, ownerID int64, limit, offset int32) ([]*domain.Note, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}

@@ -2,12 +2,12 @@ package domain
 
 import "time"
 
-// RefreshToken is one session credential. The raw token never exists here:
-// the aggregate carries only its SHA-256, so neither the domain nor the
-// database can leak something replayable.
+// RefreshToken is one session credential, carrying only the SHA-256 of the
+// raw token. The database assigns the id on insert; the aggregate id is only
+// ever read back from storage, so creation does not need it.
 type RefreshToken struct {
-	id        string
-	userID    string
+	id        int64
+	userID    int64
 	tokenHash string
 	expiresAt time.Time
 	revokedAt *time.Time
@@ -15,9 +15,8 @@ type RefreshToken struct {
 }
 
 // NewRefreshToken records a freshly issued session.
-func NewRefreshToken(id, userID, tokenHash string, expiresAt, now time.Time) *RefreshToken {
+func NewRefreshToken(userID int64, tokenHash string, expiresAt, now time.Time) *RefreshToken {
 	return &RefreshToken{
-		id:        id,
 		userID:    userID,
 		tokenHash: tokenHash,
 		expiresAt: expiresAt,
@@ -26,7 +25,7 @@ func NewRefreshToken(id, userID, tokenHash string, expiresAt, now time.Time) *Re
 }
 
 // RefreshTokenFromState rehydrates from storage.
-func RefreshTokenFromState(id, userID, tokenHash string, expiresAt time.Time, revokedAt *time.Time, createdAt time.Time) *RefreshToken {
+func RefreshTokenFromState(id, userID int64, tokenHash string, expiresAt time.Time, revokedAt *time.Time, createdAt time.Time) *RefreshToken {
 	return &RefreshToken{
 		id:        id,
 		userID:    userID,
@@ -37,17 +36,16 @@ func RefreshTokenFromState(id, userID, tokenHash string, expiresAt time.Time, re
 	}
 }
 
-// IsActive reports whether the session may still be used: not revoked, not
-// expired.
+// IsActive reports whether the session may still be used.
 func (t *RefreshToken) IsActive(now time.Time) bool {
 	return t.revokedAt == nil && now.Before(t.expiresAt)
 }
 
 // ID returns the session id.
-func (t *RefreshToken) ID() string { return t.id }
+func (t *RefreshToken) ID() int64 { return t.id }
 
 // UserID returns the owning user.
-func (t *RefreshToken) UserID() string { return t.userID }
+func (t *RefreshToken) UserID() int64 { return t.userID }
 
 // TokenHash returns the stored hash.
 func (t *RefreshToken) TokenHash() string { return t.tokenHash }

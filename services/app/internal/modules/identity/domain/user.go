@@ -24,11 +24,9 @@ var ErrMissingName = errors.New("user requires a name")
 // set on purpose: ABAC policies give meaning to role strings at runtime.
 var ErrInvalidRole = errors.New("role must be 1-50 characters")
 
-// User is the aggregate root. The password hash lives here as an opaque
-// string: HOW it is hashed is infrastructure; THAT a user has exactly one
-// credential is domain.
+// User is the aggregate root. The id is assigned by the database on insert.
 type User struct {
-	id           vo.UserID
+	id           int64
 	email        vo.Email
 	passwordHash string
 	fullName     string
@@ -41,15 +39,14 @@ type User struct {
 	events []Event
 }
 
-// NewUser is the validating factory for registration. It records
-// UserRegistered; persistence publishes it through the outbox atomically.
-func NewUser(id vo.UserID, email vo.Email, passwordHash, fullName string, now time.Time) (*User, error) {
+// NewUser is the validating factory for registration. It records no event:
+// the id does not exist until the insert, so the use case publishes
+// UserRegistered after Create, inside the same transaction.
+func NewUser(email vo.Email, passwordHash, fullName string, now time.Time) (*User, error) {
 	if fullName == "" {
 		return nil, ErrMissingName
 	}
-
-	u := &User{
-		id:           id,
+	return &User{
 		email:        email,
 		passwordHash: passwordHash,
 		fullName:     fullName,
@@ -58,19 +55,11 @@ func NewUser(id vo.UserID, email vo.Email, passwordHash, fullName string, now ti
 		version:      1,
 		createdAt:    now,
 		updatedAt:    now,
-	}
-	u.events = append(u.events, UserRegistered{
-		UserID:     id.String(),
-		Email:      email.String(),
-		FullName:   fullName,
-		Role:       u.role,
-		OccurredAt: now,
-	})
-	return u, nil
+	}, nil
 }
 
 // UserFromState rehydrates without validation or events.
-func UserFromState(id vo.UserID, email vo.Email, passwordHash, fullName, role string, status Status, version int64, createdAt, updatedAt time.Time) *User {
+func UserFromState(id int64, email vo.Email, passwordHash, fullName, role string, status Status, version int64, createdAt, updatedAt time.Time) *User {
 	return &User{
 		id:           id,
 		email:        email,
@@ -84,6 +73,10 @@ func UserFromState(id vo.UserID, email vo.Email, passwordHash, fullName, role st
 	}
 }
 
+// AssignID stores the database-assigned id; called by the repository after
+// the insert only.
+func (u *User) AssignID(id int64) { u.id = id }
+
 // CanSignIn reports whether the account is allowed to authenticate.
 func (u *User) CanSignIn() bool { return u.status == StatusActive }
 
@@ -91,7 +84,7 @@ func (u *User) CanSignIn() bool { return u.status == StatusActive }
 func (u *User) ChangePassword(newHash string, now time.Time) {
 	u.passwordHash = newHash
 	u.updatedAt = now
-	u.events = append(u.events, PasswordChanged{UserID: u.id.String(), OccurredAt: now})
+	u.events = append(u.events, PasswordChanged{UserID: u.id, OccurredAt: now})
 }
 
 // ChangeRole assigns a new role attribute and records the security event.
@@ -101,7 +94,7 @@ func (u *User) ChangeRole(role string, now time.Time) error {
 	}
 	u.role = role
 	u.updatedAt = now
-	u.events = append(u.events, RoleChanged{UserID: u.id.String(), Role: role, OccurredAt: now})
+	u.events = append(u.events, RoleChanged{UserID: u.id, Role: role, OccurredAt: now})
 	return nil
 }
 
@@ -112,8 +105,8 @@ func (u *User) PullEvents() []Event {
 	return events
 }
 
-// ID returns the user id.
-func (u *User) ID() vo.UserID { return u.id }
+// ID returns the user id (0 before the first save).
+func (u *User) ID() int64 { return u.id }
 
 // Email returns the canonical address.
 func (u *User) Email() vo.Email { return u.email }

@@ -1,30 +1,27 @@
 // Package identity is the working-auth module: registration, login with
 // account lockout, rotating opaque refresh tokens, logout with access-token
-// blacklisting, profile, and password change. OTP flows and API keys are
-// deliberate follow-up seams: add them as new use cases without touching the
-// existing ones.
+// blacklisting, OTP flows, API keys, profile, and role administration.
 package identity
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
-	"google.golang.org/grpc"
 
-	identityv1 "github.com/developernajib/lynk-rest/services/app/internal/gen/proto/identity/v1"
-	identityadapter "github.com/developernajib/lynk-rest/services/app/internal/modules/identity/adapter/grpc"
+	identityhttp "github.com/developernajib/lynk-rest/services/app/internal/modules/identity/adapter/http"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/application"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/infrastructure"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/clock"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/jwt"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/nats"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
 )
 
 // Dependencies is everything the module needs from the platform.
 type Dependencies struct {
-	Pools      *postgres.Pools
+	Pools      *mysql.Pools
 	Bus        *nats.Connection
 	Redis      *redis.Client
 	Signer     *jwt.Signer
@@ -35,7 +32,7 @@ type Dependencies struct {
 
 // Module is the assembled identity module.
 type Module struct {
-	handler *identityadapter.Handler
+	handler *identityhttp.Handler
 	relay   *infrastructure.OutboxRelay
 }
 
@@ -46,9 +43,8 @@ func New(deps Dependencies) *Module {
 	otps := infrastructure.NewOTPRepository(deps.Pools)
 	apiKeys := infrastructure.NewAPIKeyRepository(deps.Pools)
 	events := infrastructure.NewOutboxPublisher(deps.Pools)
-	uow := postgres.NewTxManager(deps.Pools.Write)
+	uow := mysql.NewTxManager(deps.Pools.Write)
 	systemClock := clock.System{}
-	ids := infrastructure.UUIDGenerator{}
 	hasher := infrastructure.Argon2idHasher{}
 	opaque := infrastructure.OpaqueTokens{}
 	codes := infrastructure.OTPCodes{}
@@ -58,18 +54,18 @@ func New(deps Dependencies) *Module {
 	notifier := infrastructure.NewLogNotifier(deps.Log)
 	keyCache := infrastructure.NewRedisAPIKeyCache(deps.Redis)
 
-	tokens := application.NewTokenService(signer, opaque, sessions, ids, systemClock, deps.RefreshTTL)
+	tokens := application.NewTokenService(signer, opaque, sessions, systemClock, deps.RefreshTTL)
 
-	handler := identityadapter.NewHandler(
-		application.NewRegister(users, hasher, events, uow, systemClock, ids),
+	handler := identityhttp.NewHandler(
+		application.NewRegister(users, hasher, events, uow, systemClock),
 		application.NewLogin(users, hasher, throttle, tokens),
 		application.NewRefresh(users, sessions, opaque, tokens, systemClock, uow),
 		application.NewLogout(sessions, opaque, blacklist, systemClock, deps.AccessTTL),
 		application.NewGetProfile(users),
 		application.NewChangePassword(users, sessions, hasher, events, uow, systemClock),
 		application.NewSetUserRole(users, events, uow, systemClock),
-		application.NewOTPService(users, otps, sessions, hasher, codes, notifier, throttle, events, uow, systemClock, ids),
-		application.NewAPIKeyService(users, apiKeys, opaque, keyCache, events, uow, systemClock, ids),
+		application.NewOTPService(users, otps, sessions, hasher, codes, notifier, throttle, events, uow, systemClock),
+		application.NewAPIKeyService(users, apiKeys, opaque, keyCache, events, uow, systemClock),
 	)
 
 	return &Module{
@@ -78,9 +74,9 @@ func New(deps Dependencies) *Module {
 	}
 }
 
-// Register mounts the gRPC service.
-func (m *Module) Register(server *grpc.Server) {
-	identityv1.RegisterIdentityServiceServer(server, m.handler)
+// Routes mounts the module's REST endpoints.
+func (m *Module) Routes(mux *http.ServeMux) {
+	m.handler.Routes(mux)
 }
 
 // Relay returns the outbox relay for the worker.

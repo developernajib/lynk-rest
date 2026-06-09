@@ -2,17 +2,16 @@ package authz
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/rs/zerolog"
-	"google.golang.org/grpc"
 
-	authzv1 "github.com/developernajib/lynk-rest/services/app/internal/gen/proto/authz/v1"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 )
 
 // Dependencies is everything the module needs from the platform.
 type Dependencies struct {
-	Pools *postgres.Pools
+	Pools *mysql.Pools
 	Log   zerolog.Logger
 }
 
@@ -35,19 +34,18 @@ func New(deps Dependencies) (*Module, error) {
 }
 
 // Start performs the initial policy load. A failure is survivable: the
-// engine denies by default until a refresh succeeds, which is the safe
-// direction, so bootstrap logs it instead of refusing to boot.
+// engine denies by default until a refresh succeeds.
 func (m *Module) Start(ctx context.Context) error {
 	return m.checker.Refresh(ctx)
 }
 
-// Register mounts the gRPC service.
-func (m *Module) Register(server *grpc.Server) {
-	authzv1.RegisterAuthzServiceServer(server, m.handler)
+// Routes mounts the module's REST endpoints.
+func (m *Module) Routes(mux *http.ServeMux) {
+	m.handler.Routes(mux)
 }
 
 // Checker exposes the decision engine for in-process guards in other
-// modules: handler code calls Decide directly instead of a gRPC round-trip.
+// modules.
 func (m *Module) Checker() *Checker {
 	return m.checker
 }

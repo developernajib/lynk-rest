@@ -1,8 +1,6 @@
-// Package audit records every core event in an append-only ledger via a
+// Package audit records every app event in an append-only ledger via a
 // durable JetStream consumer: audit-by-subscription, so no module can forget
-// to audit. It is also the boilerplate's worked consumer example
-// (EnsureConsumer bind, ack/nak/term decisions, trace continuity off the
-// bus). Like authz, it is an engine-style module, not a hexagon.
+// to audit. An engine-style module.
 package audit
 
 import (
@@ -16,12 +14,9 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	db "github.com/developernajib/lynk-rest/services/app/internal/gen/db"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/nats"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/secure"
 )
 
 // envelope mirrors the producers' outbox wire format; Payload is stored raw,
@@ -34,7 +29,7 @@ type envelope struct {
 
 // Consumer is the worker runner that writes the ledger.
 type Consumer struct {
-	pools  *postgres.Pools
+	pools  *mysql.Pools
 	bus    *nats.Connection
 	log    zerolog.Logger
 	stream string
@@ -42,7 +37,7 @@ type Consumer struct {
 
 // NewConsumer builds the runner. stream names the stream to bind to; this
 // module consumes, it never declares stream config.
-func NewConsumer(pools *postgres.Pools, bus *nats.Connection, log zerolog.Logger, stream string) *Consumer {
+func NewConsumer(pools *mysql.Pools, bus *nats.Connection, log zerolog.Logger, stream string) *Consumer {
 	return &Consumer{pools: pools, bus: bus, log: log, stream: stream}
 }
 
@@ -70,10 +65,9 @@ func (c *Consumer) Run(ctx context.Context) error {
 	return nil
 }
 
-// record writes one entry. Ack on success, Term on poison (unparseable JSON
-// can never succeed on redelivery), Nak on transient failure so JetStream
-// redelivers. Delivery is at-least-once; a crash between insert and ack can
-// produce a rare duplicate entry, accepted for an append-only ledger.
+// record writes one entry. Ack on success, Term on poison, Nak on transient
+// failure. Delivery is at-least-once; rare duplicate entries are accepted
+// for an append-only ledger.
 func (c *Consumer) record(parent context.Context, msg jetstream.Msg) {
 	var env envelope
 	if err := json.Unmarshal(msg.Data(), &env); err != nil {
@@ -82,8 +76,7 @@ func (c *Consumer) record(parent context.Context, msg jetstream.Msg) {
 		return
 	}
 
-	// Continue the producer's trace: the traceparent captured at outbox
-	// write time makes request, relay, and this consumer one trace.
+	// Continue the producer's trace across the bus.
 	carrier := propagation.MapCarrier{}
 	if env.Traceparent != "" {
 		carrier.Set("traceparent", env.Traceparent)
@@ -96,28 +89,16 @@ func (c *Consumer) record(parent context.Context, msg jetstream.Msg) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	rawID, err := secure.UUIDv7()
-	if err != nil {
-		_ = msg.Nak()
-		return
-	}
-	var id pgtype.UUID
-	if err := id.Scan(rawID); err != nil {
-		_ = msg.Nak()
-		return
-	}
-
 	occurredAt := env.OccurredAt
 	if occurredAt.IsZero() {
 		occurredAt = time.Now()
 	}
 
-	err = db.New(c.pools.Write).InsertAuditEntry(ctx, db.InsertAuditEntryParams{
-		ID:         id,
+	err := db.New(c.pools.Write).InsertAuditEntry(ctx, db.InsertAuditEntryParams{
 		Subject:    msg.Subject(),
 		Payload:    msg.Data(),
-		OccurredAt: pgtype.Timestamptz{Time: occurredAt, Valid: true},
-		RecordedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		OccurredAt: occurredAt,
+		RecordedAt: time.Now(),
 	})
 	if err != nil {
 		c.log.Error().Err(err).Str("subject", msg.Subject()).Msg("audit: insert failed, redelivering")

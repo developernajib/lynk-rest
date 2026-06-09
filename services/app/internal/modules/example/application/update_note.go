@@ -21,13 +21,9 @@ func NewUpdateNote(notes domain.NoteRepository, events EventPublisher, uow UnitO
 }
 
 // Execute re-reads the aggregate, applies the change, and saves guarded by
-// the version the CALLER last saw: if another writer bumped it since, the
-// repository reports domain.ErrConcurrentUpdate instead of overwriting.
-func (uc *UpdateNote) Execute(ctx context.Context, ownerID, id, title, body string, version int64) (*domain.Note, error) {
-	noteID, err := vo.NewNoteID(id)
-	if err != nil {
-		return nil, err
-	}
+// the version the CALLER last saw: a stale client gets a conflict, never a
+// silent overwrite.
+func (uc *UpdateNote) Execute(ctx context.Context, ownerID, id int64, title, body string, version int64) (*domain.Note, error) {
 	noteTitle, err := vo.NewTitle(title)
 	if err != nil {
 		return nil, err
@@ -35,13 +31,10 @@ func (uc *UpdateNote) Execute(ctx context.Context, ownerID, id, title, body stri
 
 	var updated *domain.Note
 	err = uc.uow.WithinTransaction(ctx, func(ctx context.Context) error {
-		note, err := uc.notes.Get(ctx, ownerID, noteID)
+		note, err := uc.notes.Get(ctx, ownerID, id)
 		if err != nil {
 			return err
 		}
-		// The caller's version, not the freshly-read one, guards the save:
-		// a stale read in the client surfaces as a conflict, never a silent
-		// last-writer-wins overwrite.
 		if note.Version() != version {
 			return domain.ErrConcurrentUpdate
 		}

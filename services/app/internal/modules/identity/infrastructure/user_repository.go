@@ -1,81 +1,80 @@
+// Package infrastructure implements the identity module's ports.
 package infrastructure
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/go-sql-driver/mysql"
 
 	db "github.com/developernajib/lynk-rest/services/app/internal/gen/db"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain/vo"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
+	platformmysql "github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 )
 
-// uniqueViolation is the Postgres error code for a unique-index conflict.
-const uniqueViolation = "23505"
+// duplicateEntry is the MySQL error number for a unique-index conflict.
+const duplicateEntry = 1062
+
+// u64 narrows a validated-positive id for the generated layer's BIGINT
+// UNSIGNED columns.
+func u64(id int64) uint64 { return uint64(id) } //nolint:gosec // ids are positive by construction
 
 // UserRepository persists User aggregates through sqlc.
 type UserRepository struct {
-	pools *postgres.Pools
+	pools *platformmysql.Pools
 }
 
 // NewUserRepository builds the repository.
-func NewUserRepository(pools *postgres.Pools) *UserRepository {
+func NewUserRepository(pools *platformmysql.Pools) *UserRepository {
 	return &UserRepository{pools: pools}
 }
 
 func (r *UserRepository) writeQuerier(ctx context.Context) *db.Queries {
-	if tx, ok := postgres.TxFromContext(ctx); ok {
+	if tx, ok := platformmysql.TxFromContext(ctx); ok {
 		return db.New(tx)
 	}
 	return db.New(r.pools.Write)
 }
 
-// Auth reads stay on the PRIMARY: a login must see the password set a
-// millisecond ago, and replica lag on credentials is a security bug, not a
-// performance trade-off.
+// Auth reads stay on the PRIMARY: replica lag on credentials is a security
+// bug, not a performance trade-off.
 func (r *UserRepository) authQuerier(ctx context.Context) *db.Queries {
 	return r.writeQuerier(ctx)
 }
 
-// Create inserts the user, mapping the unique email index to the domain
-// sentinel. The index, not a pre-check, is the duplicate guard: pre-checks
-// race concurrent registrations.
+// Create inserts the user and assigns the id, mapping the unique email
+// index to the domain sentinel. The index, not a pre-check, is the
+// duplicate guard.
 func (r *UserRepository) Create(ctx context.Context, user *domain.User) error {
-	id, err := uuidFromString(user.ID().String())
-	if err != nil {
-		return err
-	}
-	err = r.writeQuerier(ctx).CreateUser(ctx, db.CreateUserParams{
-		ID:           id,
+	id, err := r.writeQuerier(ctx).CreateUser(ctx, db.CreateUserParams{
 		Email:        user.Email().String(),
 		PasswordHash: user.PasswordHash(),
 		FullName:     user.FullName(),
 		Role:         user.Role(),
 		Status:       string(user.Status()),
 		Version:      user.Version(),
-		CreatedAt:    pgtype.Timestamptz{Time: user.CreatedAt(), Valid: true},
-		UpdatedAt:    pgtype.Timestamptz{Time: user.UpdatedAt(), Valid: true},
+		CreatedAt:    user.CreatedAt(),
+		UpdatedAt:    user.UpdatedAt(),
 	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == duplicateEntry {
 		return domain.ErrEmailTaken
 	}
 	if err != nil {
 		return fmt.Errorf("identity: create user: %w", err)
 	}
+	user.AssignID(id)
 	return nil
 }
 
 // GetByEmail loads by canonical email from the primary.
 func (r *UserRepository) GetByEmail(ctx context.Context, email vo.Email) (*domain.User, error) {
 	row, err := r.authQuerier(ctx).GetUserByEmail(ctx, email.String())
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrUserNotFound
 	}
 	if err != nil {
@@ -85,13 +84,9 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email vo.Email) (*domai
 }
 
 // GetByID loads by id from the primary.
-func (r *UserRepository) GetByID(ctx context.Context, id vo.UserID) (*domain.User, error) {
-	pgID, err := uuidFromString(id.String())
-	if err != nil {
-		return nil, err
-	}
-	row, err := r.authQuerier(ctx).GetUserByID(ctx, pgID)
-	if errors.Is(err, pgx.ErrNoRows) {
+func (r *UserRepository) GetByID(ctx context.Context, id int64) (*domain.User, error) {
+	row, err := r.authQuerier(ctx).GetUserByID(ctx, u64(id))
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrUserNotFound
 	}
 	if err != nil {
@@ -102,17 +97,13 @@ func (r *UserRepository) GetByID(ctx context.Context, id vo.UserID) (*domain.Use
 
 // Update saves with the optimistic-lock guard.
 func (r *UserRepository) Update(ctx context.Context, user *domain.User) error {
-	id, err := uuidFromString(user.ID().String())
-	if err != nil {
-		return err
-	}
 	affected, err := r.writeQuerier(ctx).UpdateUser(ctx, db.UpdateUserParams{
-		ID:           id,
 		PasswordHash: user.PasswordHash(),
 		FullName:     user.FullName(),
 		Role:         user.Role(),
 		Status:       string(user.Status()),
-		UpdatedAt:    pgtype.Timestamptz{Time: user.UpdatedAt(), Valid: true},
+		UpdatedAt:    user.UpdatedAt(),
+		ID:           u64(user.ID()),
 		Version:      user.Version(),
 	})
 	if err != nil {
@@ -124,16 +115,12 @@ func (r *UserRepository) Update(ctx context.Context, user *domain.User) error {
 	return nil
 }
 
-// MarkEmailVerified stamps the verification time; already-verified rows are
-// untouched, so the operation is idempotent.
-func (r *UserRepository) MarkEmailVerified(ctx context.Context, id vo.UserID, now time.Time) error {
-	pgID, err := uuidFromString(id.String())
-	if err != nil {
-		return err
-	}
-	err = r.writeQuerier(ctx).SetEmailVerified(ctx, db.SetEmailVerifiedParams{
-		ID:              pgID,
-		EmailVerifiedAt: pgtype.Timestamptz{Time: now, Valid: true},
+// MarkEmailVerified stamps the verification time; idempotent.
+func (r *UserRepository) MarkEmailVerified(ctx context.Context, id int64, now time.Time) error {
+	err := r.writeQuerier(ctx).SetEmailVerified(ctx, db.SetEmailVerifiedParams{
+		EmailVerifiedAt: sql.NullTime{Time: now, Valid: true},
+		UpdatedAt:       now,
+		ID:              u64(id),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: mark email verified: %w", err)
@@ -142,17 +129,13 @@ func (r *UserRepository) MarkEmailVerified(ctx context.Context, id vo.UserID, no
 }
 
 func userFromRow(row db.IdentityUser) (*domain.User, error) {
-	id, err := vo.NewUserID(uuidToString(row.ID))
-	if err != nil {
-		return nil, fmt.Errorf("identity: corrupt user id: %w", err)
-	}
 	email, err := vo.NewEmail(row.Email)
 	if err != nil {
 		return nil, fmt.Errorf("identity: corrupt user email: %w", err)
 	}
 	return domain.UserFromState(
-		id, email, row.PasswordHash, row.FullName, row.Role,
+		int64(row.ID), email, row.PasswordHash, row.FullName, row.Role, //nolint:gosec // ids fit int64
 		domain.Status(row.Status), row.Version,
-		row.CreatedAt.Time, row.UpdatedAt.Time,
+		row.CreatedAt, row.UpdatedAt,
 	), nil
 }

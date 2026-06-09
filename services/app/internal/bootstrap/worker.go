@@ -21,7 +21,7 @@ func RunWorker() error {
 	// This service OWNS its stream: the worker is the single declarer; every
 	// consumer everywhere binds (see the nats package's ownership rule).
 	streamCtx, cancel := context.WithTimeout(context.Background(), initTimeout)
-	err = f.bus.EnsureStream(streamCtx, coreStream, coreStreamSubjects)
+	err = f.bus.EnsureStream(streamCtx, appStream, appStreamSubjects)
 	cancel()
 	if err != nil {
 		f.shutdown.Run()
@@ -41,14 +41,12 @@ func RunWorker() error {
 	runners := modules.Runners()
 	runners = append(runners, jobRunner)
 
-	// The worker's ops port is offset so server and worker run side by side
-	// on one host.
+	// The worker's ops port is offset so server and worker run side by side.
 	ops := f.opsServer(f.cfg.App.MetricsPort + 100)
 	f.shutdown.Register("ops-server", ops.Stop)
 
 	f.log.Info().Int("ops_port", f.cfg.App.MetricsPort+100).Int("runners", len(runners)).Msg("worker starting")
 
-	// Runners respect context cancellation; components (ops server) block.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

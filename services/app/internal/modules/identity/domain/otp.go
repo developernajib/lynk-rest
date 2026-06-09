@@ -2,22 +2,20 @@ package domain
 
 import "time"
 
-// OTPPurpose scopes a one-time code to exactly one flow, so a password-reset
-// code can never verify an email.
+// OTPPurpose scopes a one-time code to exactly one flow.
 type OTPPurpose string
 
 const (
-	// OTPPasswordReset codes are issued by RequestPasswordReset.
+	// OTPPasswordReset codes are issued by the password-reset flow.
 	OTPPasswordReset OTPPurpose = "password_reset"
-	// OTPEmailVerify codes are issued by RequestEmailVerification.
+	// OTPEmailVerify codes are issued by the email-verification flow.
 	OTPEmailVerify OTPPurpose = "email_verify"
 )
 
-// OTP is one single-use, expiring code. Only the SHA-256 of the code lives
-// here.
+// OTP is one single-use, expiring code, stored as a SHA-256 hash.
 type OTP struct {
-	id         string
-	userID     string
+	id         int64
+	userID     int64
 	purpose    OTPPurpose
 	codeHash   string
 	expiresAt  time.Time
@@ -25,13 +23,13 @@ type OTP struct {
 	createdAt  time.Time
 }
 
-// NewOTP records a freshly issued code.
-func NewOTP(id, userID string, purpose OTPPurpose, codeHash string, expiresAt, now time.Time) *OTP {
-	return &OTP{id: id, userID: userID, purpose: purpose, codeHash: codeHash, expiresAt: expiresAt, createdAt: now}
+// NewOTP records a freshly issued code; the id arrives from the database.
+func NewOTP(userID int64, purpose OTPPurpose, codeHash string, expiresAt, now time.Time) *OTP {
+	return &OTP{userID: userID, purpose: purpose, codeHash: codeHash, expiresAt: expiresAt, createdAt: now}
 }
 
 // OTPFromState rehydrates from storage.
-func OTPFromState(id, userID string, purpose OTPPurpose, codeHash string, expiresAt time.Time, consumedAt *time.Time, createdAt time.Time) *OTP {
+func OTPFromState(id, userID int64, purpose OTPPurpose, codeHash string, expiresAt time.Time, consumedAt *time.Time, createdAt time.Time) *OTP {
 	return &OTP{id: id, userID: userID, purpose: purpose, codeHash: codeHash, expiresAt: expiresAt, consumedAt: consumedAt, createdAt: createdAt}
 }
 
@@ -41,10 +39,10 @@ func (o *OTP) IsActive(now time.Time) bool {
 }
 
 // ID returns the code id.
-func (o *OTP) ID() string { return o.id }
+func (o *OTP) ID() int64 { return o.id }
 
 // UserID returns the owner.
-func (o *OTP) UserID() string { return o.userID }
+func (o *OTP) UserID() int64 { return o.userID }
 
 // Purpose returns the flow this code belongs to.
 func (o *OTP) Purpose() OTPPurpose { return o.purpose }

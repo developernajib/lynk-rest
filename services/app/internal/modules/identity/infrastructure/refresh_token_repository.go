@@ -2,32 +2,29 @@ package infrastructure
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-
 	db "github.com/developernajib/lynk-rest/services/app/internal/gen/db"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
+	platformmysql "github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 )
 
 // RefreshTokenRepository persists sessions. Like all auth state, reads stay
-// on the primary: a replica-lagged "still active" answer for a just-revoked
-// token would be a security hole.
+// on the primary.
 type RefreshTokenRepository struct {
-	pools *postgres.Pools
+	pools *platformmysql.Pools
 }
 
 // NewRefreshTokenRepository builds the repository.
-func NewRefreshTokenRepository(pools *postgres.Pools) *RefreshTokenRepository {
+func NewRefreshTokenRepository(pools *platformmysql.Pools) *RefreshTokenRepository {
 	return &RefreshTokenRepository{pools: pools}
 }
 
 func (r *RefreshTokenRepository) querier(ctx context.Context) *db.Queries {
-	if tx, ok := postgres.TxFromContext(ctx); ok {
+	if tx, ok := platformmysql.TxFromContext(ctx); ok {
 		return db.New(tx)
 	}
 	return db.New(r.pools.Write)
@@ -35,20 +32,11 @@ func (r *RefreshTokenRepository) querier(ctx context.Context) *db.Queries {
 
 // Create records a freshly issued session.
 func (r *RefreshTokenRepository) Create(ctx context.Context, token *domain.RefreshToken) error {
-	id, err := uuidFromString(token.ID())
-	if err != nil {
-		return err
-	}
-	userID, err := uuidFromString(token.UserID())
-	if err != nil {
-		return err
-	}
-	err = r.querier(ctx).CreateRefreshToken(ctx, db.CreateRefreshTokenParams{
-		ID:        id,
-		UserID:    userID,
+	err := r.querier(ctx).CreateRefreshToken(ctx, db.CreateRefreshTokenParams{
+		UserID:    u64(token.UserID()),
 		TokenHash: token.TokenHash(),
-		ExpiresAt: pgtype.Timestamptz{Time: token.ExpiresAt(), Valid: true},
-		CreatedAt: pgtype.Timestamptz{Time: token.CreatedAt(), Valid: true},
+		ExpiresAt: token.ExpiresAt(),
+		CreatedAt: token.CreatedAt(),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: create refresh token: %w", err)
@@ -59,7 +47,7 @@ func (r *RefreshTokenRepository) Create(ctx context.Context, token *domain.Refre
 // GetByHash loads by token hash.
 func (r *RefreshTokenRepository) GetByHash(ctx context.Context, tokenHash string) (*domain.RefreshToken, error) {
 	row, err := r.querier(ctx).GetRefreshTokenByHash(ctx, tokenHash)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrRefreshTokenInvalid
 	}
 	if err != nil {
@@ -72,20 +60,16 @@ func (r *RefreshTokenRepository) GetByHash(ctx context.Context, tokenHash string
 		revokedAt = &revoked
 	}
 	return domain.RefreshTokenFromState(
-		uuidToString(row.ID), uuidToString(row.UserID), row.TokenHash,
-		row.ExpiresAt.Time, revokedAt, row.CreatedAt.Time,
+		int64(row.ID), int64(row.UserID), row.TokenHash, //nolint:gosec // ids fit int64
+		row.ExpiresAt, revokedAt, row.CreatedAt,
 	), nil
 }
 
 // Revoke marks one session unusable; revoking twice is a no-op.
-func (r *RefreshTokenRepository) Revoke(ctx context.Context, id string, now time.Time) error {
-	pgID, err := uuidFromString(id)
-	if err != nil {
-		return err
-	}
-	err = r.querier(ctx).RevokeRefreshToken(ctx, db.RevokeRefreshTokenParams{
-		ID:        pgID,
-		RevokedAt: pgtype.Timestamptz{Time: now, Valid: true},
+func (r *RefreshTokenRepository) Revoke(ctx context.Context, id int64, now time.Time) error {
+	err := r.querier(ctx).RevokeRefreshToken(ctx, db.RevokeRefreshTokenParams{
+		RevokedAt: sql.NullTime{Time: now, Valid: true},
+		ID:        u64(id),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: revoke refresh token: %w", err)
@@ -94,14 +78,10 @@ func (r *RefreshTokenRepository) Revoke(ctx context.Context, id string, now time
 }
 
 // RevokeAllForUser ends every live session.
-func (r *RefreshTokenRepository) RevokeAllForUser(ctx context.Context, userID string, now time.Time) error {
-	pgID, err := uuidFromString(userID)
-	if err != nil {
-		return err
-	}
-	err = r.querier(ctx).RevokeAllRefreshTokensForUser(ctx, db.RevokeAllRefreshTokensForUserParams{
-		UserID:    pgID,
-		RevokedAt: pgtype.Timestamptz{Time: now, Valid: true},
+func (r *RefreshTokenRepository) RevokeAllForUser(ctx context.Context, userID int64, now time.Time) error {
+	err := r.querier(ctx).RevokeAllRefreshTokensForUser(ctx, db.RevokeAllRefreshTokensForUserParams{
+		RevokedAt: sql.NullTime{Time: now, Valid: true},
+		UserID:    u64(userID),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: revoke all refresh tokens: %w", err)

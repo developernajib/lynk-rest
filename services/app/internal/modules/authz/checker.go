@@ -1,9 +1,7 @@
 // Package authz is the ABAC decision engine: policies live in the database
 // as CEL expressions over subject/resource/action attributes, are compiled
 // once and cached in-process, and evaluate deny-by-default with
-// deny-overrides. This module is an ENGINE, not an aggregate: it has no
-// domain lifecycle, so it deliberately skips the hexagon layering the
-// entity modules use.
+// deny-overrides. An engine-style module: no hexagon layering.
 package authz
 
 import (
@@ -17,16 +15,16 @@ import (
 	"github.com/rs/zerolog"
 
 	db "github.com/developernajib/lynk-rest/services/app/internal/gen/db"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/safe"
 )
 
-// cacheTTL bounds policy staleness across instances: an Upsert on one
-// instance reaches the others within this window.
+// cacheTTL bounds policy staleness across instances.
 const cacheTTL = 60 * time.Second
 
 // Subject is the caller's attributes, always taken from the verified
-// principal, never from the request.
+// principal, never from the request. ID is the principal's user id as a
+// string so CEL expressions compare it directly against resource attributes.
 type Subject struct {
 	ID        string
 	Role      string
@@ -49,7 +47,7 @@ type compiledPolicy struct {
 
 // Checker evaluates access decisions against the compiled policy cache.
 type Checker struct {
-	pools *postgres.Pools
+	pools *mysql.Pools
 	log   zerolog.Logger
 	env   *cel.Env
 
@@ -59,10 +57,9 @@ type Checker struct {
 	refreshing atomic.Bool
 }
 
-// NewChecker builds the engine and its CEL environment. The environment
-// declares exactly four variables; a policy referencing anything else fails
-// compilation at upsert time, not evaluation time.
-func NewChecker(pools *postgres.Pools, log zerolog.Logger) (*Checker, error) {
+// NewChecker builds the engine and its CEL environment. A policy referencing
+// anything beyond these four variables fails compilation at upsert time.
+func NewChecker(pools *mysql.Pools, log zerolog.Logger) (*Checker, error) {
 	env, err := cel.NewEnv(
 		cel.Variable("subject", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("resource", cel.MapType(cel.StringType, cel.StringType)),
@@ -75,12 +72,12 @@ func NewChecker(pools *postgres.Pools, log zerolog.Logger) (*Checker, error) {
 	return &Checker{pools: pools, log: log, env: env}, nil
 }
 
-// Compile validates a condition expression; used by the admin API so an
-// unparseable policy can never be saved.
-func (c *Checker) Compile(condition string) (cel.Program, error) {
-	ast, issues := c.env.Compile(condition)
+// Compile validates an expression; used by the admin API so an unparseable
+// policy can never be saved.
+func (c *Checker) Compile(expression string) (cel.Program, error) {
+	ast, issues := c.env.Compile(expression)
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("authz: compile condition: %w", issues.Err())
+		return nil, fmt.Errorf("authz: compile expression: %w", issues.Err())
 	}
 	program, err := c.env.Program(ast)
 	if err != nil {
@@ -89,7 +86,7 @@ func (c *Checker) Compile(condition string) (cel.Program, error) {
 	return program, nil
 }
 
-// Refresh reloads and recompiles enabled policies. A row whose condition no
+// Refresh reloads and recompiles enabled policies. A row whose expression no
 // longer compiles is skipped with a log instead of poisoning the whole set.
 func (c *Checker) Refresh(ctx context.Context) error {
 	rows, err := db.New(c.pools.Write).ListEnabledPolicies(ctx)
@@ -99,7 +96,7 @@ func (c *Checker) Refresh(ctx context.Context) error {
 
 	compiled := make([]compiledPolicy, 0, len(rows))
 	for _, row := range rows {
-		program, err := c.Compile(row.Condition)
+		program, err := c.Compile(row.Expression)
 		if err != nil {
 			c.log.Error().Err(err).Str("policy", row.Name).Msg("authz: skipping uncompilable policy")
 			continue
@@ -121,9 +118,8 @@ func (c *Checker) Refresh(ctx context.Context) error {
 }
 
 // Decide evaluates the policy set: any matching deny wins, otherwise the
-// first matching allow wins, otherwise deny. An evaluation error (e.g. a
-// missing map key) makes that policy NOT match, which is always the
-// deny-safe direction.
+// first matching allow wins, otherwise deny. An evaluation error makes that
+// policy NOT match, which is always the deny-safe direction.
 func (c *Checker) Decide(ctx context.Context, subject Subject, resourceType, action string, resource map[string]string) Decision {
 	c.maybeRefresh(ctx)
 
@@ -171,8 +167,7 @@ func (c *Checker) Decide(ctx context.Context, subject Subject, resourceType, act
 }
 
 // maybeRefresh kicks ONE background reload when the cache has gone stale;
-// callers keep deciding on the previous set meanwhile. Decisions never block
-// on the database.
+// decisions never block on the database.
 func (c *Checker) maybeRefresh(ctx context.Context) {
 	if time.Since(time.UnixMilli(c.loadedAt.Load())) < cacheTTL {
 		return

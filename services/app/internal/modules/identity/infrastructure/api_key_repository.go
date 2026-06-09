@@ -2,67 +2,52 @@ package infrastructure
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-
 	db "github.com/developernajib/lynk-rest/services/app/internal/gen/db"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
+	platformmysql "github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 )
 
-// APIKeyRepository persists machine credentials. Auth state reads stay on
-// the primary, same as users and sessions.
+// APIKeyRepository persists machine credentials.
 type APIKeyRepository struct {
-	pools *postgres.Pools
+	pools *platformmysql.Pools
 }
 
 // NewAPIKeyRepository builds the repository.
-func NewAPIKeyRepository(pools *postgres.Pools) *APIKeyRepository {
+func NewAPIKeyRepository(pools *platformmysql.Pools) *APIKeyRepository {
 	return &APIKeyRepository{pools: pools}
 }
 
 func (r *APIKeyRepository) querier(ctx context.Context) *db.Queries {
-	if tx, ok := postgres.TxFromContext(ctx); ok {
+	if tx, ok := platformmysql.TxFromContext(ctx); ok {
 		return db.New(tx)
 	}
 	return db.New(r.pools.Write)
 }
 
-// Create records a freshly minted key.
+// Create records a freshly minted key and assigns the id.
 func (r *APIKeyRepository) Create(ctx context.Context, key *domain.APIKey) error {
-	id, err := uuidFromString(key.ID())
-	if err != nil {
-		return err
-	}
-	userID, err := uuidFromString(key.UserID())
-	if err != nil {
-		return err
-	}
-	err = r.querier(ctx).CreateAPIKey(ctx, db.CreateAPIKeyParams{
-		ID:        id,
-		UserID:    userID,
+	id, err := r.querier(ctx).CreateAPIKey(ctx, db.CreateAPIKeyParams{
+		UserID:    u64(key.UserID()),
 		Name:      key.Name(),
 		KeyHash:   key.KeyHash(),
 		Prefix:    key.Prefix(),
-		CreatedAt: pgtype.Timestamptz{Time: key.CreatedAt(), Valid: true},
+		CreatedAt: key.CreatedAt(),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: create api key: %w", err)
 	}
+	key.AssignID(id)
 	return nil
 }
 
 // ListForUser returns the owner's keys, newest first.
-func (r *APIKeyRepository) ListForUser(ctx context.Context, userID string) ([]*domain.APIKey, error) {
-	pgUserID, err := uuidFromString(userID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := r.querier(ctx).ListAPIKeysForUser(ctx, pgUserID)
+func (r *APIKeyRepository) ListForUser(ctx context.Context, userID int64) ([]*domain.APIKey, error) {
+	rows, err := r.querier(ctx).ListAPIKeysForUser(ctx, u64(userID))
 	if err != nil {
 		return nil, fmt.Errorf("identity: list api keys: %w", err)
 	}
@@ -77,7 +62,7 @@ func (r *APIKeyRepository) ListForUser(ctx context.Context, userID string) ([]*d
 // GetByHash loads by key hash.
 func (r *APIKeyRepository) GetByHash(ctx context.Context, keyHash string) (*domain.APIKey, error) {
 	row, err := r.querier(ctx).GetAPIKeyByHash(ctx, keyHash)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrAPIKeyNotFound
 	}
 	if err != nil {
@@ -88,19 +73,11 @@ func (r *APIKeyRepository) GetByHash(ctx context.Context, keyHash string) (*doma
 
 // Revoke disables one of the owner's keys; zero rows means not theirs or
 // already revoked.
-func (r *APIKeyRepository) Revoke(ctx context.Context, id, userID string, now time.Time) error {
-	pgID, err := uuidFromString(id)
-	if err != nil {
-		return err
-	}
-	pgUserID, err := uuidFromString(userID)
-	if err != nil {
-		return err
-	}
+func (r *APIKeyRepository) Revoke(ctx context.Context, id, userID int64, now time.Time) error {
 	affected, err := r.querier(ctx).RevokeAPIKey(ctx, db.RevokeAPIKeyParams{
-		ID:        pgID,
-		UserID:    pgUserID,
-		RevokedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		RevokedAt: sql.NullTime{Time: now, Valid: true},
+		ID:        u64(id),
+		UserID:    u64(userID),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: revoke api key: %w", err)
@@ -118,7 +95,7 @@ func apiKeyFromRow(row db.IdentityApiKey) *domain.APIKey {
 		revokedAt = &revoked
 	}
 	return domain.APIKeyFromState(
-		uuidToString(row.ID), uuidToString(row.UserID), row.Name,
-		row.KeyHash, row.Prefix, row.CreatedAt.Time, revokedAt,
+		int64(row.ID), int64(row.UserID), row.Name, //nolint:gosec // ids fit int64
+		row.KeyHash, row.Prefix, row.CreatedAt, revokedAt,
 	)
 }

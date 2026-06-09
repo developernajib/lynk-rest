@@ -2,30 +2,28 @@ package infrastructure
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-
 	db "github.com/developernajib/lynk-rest/services/app/internal/gen/db"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
+	platformmysql "github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 )
 
 // OTPRepository persists one-time codes.
 type OTPRepository struct {
-	pools *postgres.Pools
+	pools *platformmysql.Pools
 }
 
 // NewOTPRepository builds the repository.
-func NewOTPRepository(pools *postgres.Pools) *OTPRepository {
+func NewOTPRepository(pools *platformmysql.Pools) *OTPRepository {
 	return &OTPRepository{pools: pools}
 }
 
 func (r *OTPRepository) querier(ctx context.Context) *db.Queries {
-	if tx, ok := postgres.TxFromContext(ctx); ok {
+	if tx, ok := platformmysql.TxFromContext(ctx); ok {
 		return db.New(tx)
 	}
 	return db.New(r.pools.Write)
@@ -33,21 +31,12 @@ func (r *OTPRepository) querier(ctx context.Context) *db.Queries {
 
 // Create records a freshly issued code.
 func (r *OTPRepository) Create(ctx context.Context, otp *domain.OTP) error {
-	id, err := uuidFromString(otp.ID())
-	if err != nil {
-		return err
-	}
-	userID, err := uuidFromString(otp.UserID())
-	if err != nil {
-		return err
-	}
-	err = r.querier(ctx).CreateOTP(ctx, db.CreateOTPParams{
-		ID:        id,
-		UserID:    userID,
+	err := r.querier(ctx).CreateOTP(ctx, db.CreateOTPParams{
+		UserID:    u64(otp.UserID()),
 		Purpose:   string(otp.Purpose()),
 		CodeHash:  otp.CodeHash(),
-		ExpiresAt: pgtype.Timestamptz{Time: otp.ExpiresAt(), Valid: true},
-		CreatedAt: pgtype.Timestamptz{Time: otp.CreatedAt(), Valid: true},
+		ExpiresAt: otp.ExpiresAt(),
+		CreatedAt: otp.CreatedAt(),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: create otp: %w", err)
@@ -56,17 +45,13 @@ func (r *OTPRepository) Create(ctx context.Context, otp *domain.OTP) error {
 }
 
 // GetActive returns the newest live code for a user and purpose.
-func (r *OTPRepository) GetActive(ctx context.Context, userID string, purpose domain.OTPPurpose, now time.Time) (*domain.OTP, error) {
-	pgUserID, err := uuidFromString(userID)
-	if err != nil {
-		return nil, err
-	}
+func (r *OTPRepository) GetActive(ctx context.Context, userID int64, purpose domain.OTPPurpose, now time.Time) (*domain.OTP, error) {
 	row, err := r.querier(ctx).GetActiveOTP(ctx, db.GetActiveOTPParams{
-		UserID:    pgUserID,
+		UserID:    u64(userID),
 		Purpose:   string(purpose),
-		ExpiresAt: pgtype.Timestamptz{Time: now, Valid: true},
+		ExpiresAt: now,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrInvalidOTP
 	}
 	if err != nil {
@@ -79,21 +64,16 @@ func (r *OTPRepository) GetActive(ctx context.Context, userID string, purpose do
 		consumedAt = &consumed
 	}
 	return domain.OTPFromState(
-		uuidToString(row.ID), uuidToString(row.UserID), domain.OTPPurpose(row.Purpose),
-		row.CodeHash, row.ExpiresAt.Time, consumedAt, row.CreatedAt.Time,
+		int64(row.ID), int64(row.UserID), domain.OTPPurpose(row.Purpose), //nolint:gosec // ids fit int64
+		row.CodeHash, row.ExpiresAt, consumedAt, row.CreatedAt,
 	), nil
 }
 
-// Consume marks a code used; consuming twice is a no-op at the SQL level and
-// surfaces as ErrInvalidOTP on the next GetActive.
-func (r *OTPRepository) Consume(ctx context.Context, id string, now time.Time) error {
-	pgID, err := uuidFromString(id)
-	if err != nil {
-		return err
-	}
-	_, err = r.querier(ctx).ConsumeOTP(ctx, db.ConsumeOTPParams{
-		ID:         pgID,
-		ConsumedAt: pgtype.Timestamptz{Time: now, Valid: true},
+// Consume marks a code used.
+func (r *OTPRepository) Consume(ctx context.Context, id int64, now time.Time) error {
+	_, err := r.querier(ctx).ConsumeOTP(ctx, db.ConsumeOTPParams{
+		ConsumedAt: sql.NullTime{Time: now, Valid: true},
+		ID:         u64(id),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: consume otp: %w", err)

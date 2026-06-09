@@ -1,17 +1,17 @@
 package audit
 
 import (
-	"github.com/rs/zerolog"
-	"google.golang.org/grpc"
+	"net/http"
 
-	auditv1 "github.com/developernajib/lynk-rest/services/app/internal/gen/proto/audit/v1"
+	"github.com/rs/zerolog"
+
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/nats"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
 )
 
 // Dependencies is everything the module needs from the platform.
 type Dependencies struct {
-	Pools *postgres.Pools
+	Pools *mysql.Pools
 	Bus   *nats.Connection
 	Log   zerolog.Logger
 	// Stream names the JetStream stream to consume; the owner declares it.
@@ -32,9 +32,9 @@ func New(deps Dependencies) *Module {
 	}
 }
 
-// Register mounts the gRPC service.
-func (m *Module) Register(server *grpc.Server) {
-	auditv1.RegisterAuditServiceServer(server, m.handler)
+// Routes mounts the module's REST endpoints.
+func (m *Module) Routes(mux *http.ServeMux) {
+	m.handler.Routes(mux)
 }
 
 // Runner returns the ledger consumer; the worker runs it.

@@ -4,13 +4,11 @@ import (
 	"context"
 
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain/vo"
 )
 
 // Refresh rotates a refresh token: the presented one is revoked and a new
-// pair is issued, atomically. Rotation is the defense that makes a stolen
-// refresh token short-lived: whichever party (victim or thief) uses it
-// second presents a revoked token and is thrown out.
+// pair issued, atomically. Whoever uses a refresh token second (victim or
+// thief) gets thrown out.
 type Refresh struct {
 	users    domain.UserRepository
 	sessions domain.RefreshTokenRepository
@@ -35,11 +33,7 @@ func (uc *Refresh) Execute(ctx context.Context, refreshRaw string) (TokenPair, e
 		return TokenPair{}, domain.ErrRefreshTokenInvalid
 	}
 
-	userID, err := vo.NewUserID(session.UserID())
-	if err != nil {
-		return TokenPair{}, domain.ErrRefreshTokenInvalid
-	}
-	user, err := uc.users.GetByID(ctx, userID)
+	user, err := uc.users.GetByID(ctx, session.UserID())
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -49,8 +43,8 @@ func (uc *Refresh) Execute(ctx context.Context, refreshRaw string) (TokenPair, e
 
 	var pair TokenPair
 	err = uc.uow.WithinTransaction(ctx, func(ctx context.Context) error {
-		// Revoke first: if issuing fails the transaction rolls back and the
-		// old token stays valid, never the reverse (two live tokens).
+		// Revoke first: a failed issue rolls back and the old token stays
+		// valid, never the reverse (two live tokens).
 		if err := uc.sessions.Revoke(ctx, session.ID(), uc.clock.Now()); err != nil {
 			return err
 		}

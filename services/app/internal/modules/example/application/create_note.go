@@ -7,38 +7,29 @@ import (
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/example/domain/vo"
 )
 
-// CreateNote is the create use case. One struct per use case keeps each
-// file's dependency list honest: this one needs everything, reads need less.
+// CreateNote is the create use case.
 type CreateNote struct {
 	notes  domain.NoteRepository
 	events EventPublisher
 	uow    UnitOfWork
 	clock  Clock
-	ids    IDGenerator
 }
 
 // NewCreateNote wires the use case.
-func NewCreateNote(notes domain.NoteRepository, events EventPublisher, uow UnitOfWork, clock Clock, ids IDGenerator) *CreateNote {
-	return &CreateNote{notes: notes, events: events, uow: uow, clock: clock, ids: ids}
+func NewCreateNote(notes domain.NoteRepository, events EventPublisher, uow UnitOfWork, clock Clock) *CreateNote {
+	return &CreateNote{notes: notes, events: events, uow: uow, clock: clock}
 }
 
-// Execute validates input into value objects, builds the aggregate, and
-// persists state + events in ONE transaction (the outbox pattern).
-func (uc *CreateNote) Execute(ctx context.Context, ownerID, title, body string) (*domain.Note, error) {
-	rawID, err := uc.ids.NewID()
-	if err != nil {
-		return nil, err
-	}
-	noteID, err := vo.NewNoteID(rawID)
-	if err != nil {
-		return nil, err
-	}
+// Execute validates input, builds the aggregate, and persists state + the
+// creation event in ONE transaction. The event is published after Create so
+// it carries the database-assigned id.
+func (uc *CreateNote) Execute(ctx context.Context, ownerID int64, title, body string) (*domain.Note, error) {
 	noteTitle, err := vo.NewTitle(title)
 	if err != nil {
 		return nil, err
 	}
 
-	note, err := domain.NewNote(noteID, ownerID, noteTitle, body, uc.clock.Now())
+	note, err := domain.NewNote(ownerID, noteTitle, body, uc.clock.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +38,13 @@ func (uc *CreateNote) Execute(ctx context.Context, ownerID, title, body string) 
 		if err := uc.notes.Create(ctx, note); err != nil {
 			return err
 		}
-		return uc.events.Publish(ctx, note.PullEvents())
+		return uc.events.Publish(ctx, []domain.Event{domain.NoteCreated{
+			NoteID:     note.ID(),
+			OwnerID:    note.OwnerID(),
+			Title:      note.Title().String(),
+			Body:       note.Body(),
+			OccurredAt: note.CreatedAt(),
+		}})
 	})
 	if err != nil {
 		return nil, err

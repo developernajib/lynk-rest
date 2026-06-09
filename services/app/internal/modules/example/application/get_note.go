@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/example/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/modules/example/domain/vo"
 )
 
 // GetNote is the single-read use case.
@@ -18,10 +17,6 @@ func NewGetNote(notes domain.NoteRepository) *GetNote {
 }
 
 // Execute loads one note scoped to its owner.
-func (uc *GetNote) Execute(ctx context.Context, ownerID, id string) (*domain.Note, error) {
-	noteID, err := vo.NewNoteID(id)
-	if err != nil {
-		return nil, err
-	}
-	return uc.notes.Get(ctx, ownerID, noteID)
+func (uc *GetNote) Execute(ctx context.Context, ownerID, id int64) (*domain.Note, error) {
+	return uc.notes.Get(ctx, ownerID, id)
 }

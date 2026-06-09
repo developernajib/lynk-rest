@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -12,13 +13,13 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
 
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/auth"
+	"github.com/developernajib/lynk-rest/services/app/internal/edge"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/config"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/grpcserver"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/health"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/jwt"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/logger"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/nats"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/redis"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/runtimeenv"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/shutdown"
@@ -33,7 +34,7 @@ const initTimeout = 30 * time.Second
 type foundation struct {
 	cfg       *config.Config
 	log       zerolog.Logger
-	pools     *postgres.Pools
+	pools     *mysql.Pools
 	redis     *goredis.Client
 	bus       *nats.Connection
 	providers *telemetry.Providers
@@ -41,8 +42,7 @@ type foundation struct {
 }
 
 // setup builds the shared foundation in dependency order, registering each
-// piece's cleanup as it succeeds so a later failure tears down what already
-// started.
+// piece's cleanup as it succeeds.
 func setup(processSuffix string) (*foundation, error) {
 	runtimeenv.Configure()
 
@@ -78,19 +78,19 @@ func setup(processSuffix string) (*foundation, error) {
 	}
 	manager.Register("telemetry", providers.Shutdown)
 
-	pools, err := postgres.Connect(ctx, postgres.Config{
-		WriteURL:        cfg.Database.WriteURL,
-		ReadURLs:        cfg.Database.ReadURLs,
-		MaxConns:        cfg.Database.MaxConns,
-		MinConns:        cfg.Database.MinConns,
-		MaxConnLifetime: cfg.Database.MaxConnLifetime,
-		MaxConnIdleTime: cfg.Database.MaxConnIdleTime,
+	pools, err := mysql.Connect(ctx, mysql.Config{
+		WriteDSN:        cfg.Database.WriteDSN,
+		ReadDSNs:        cfg.Database.ReadDSNs,
+		MaxOpenConns:    cfg.Database.MaxOpenConns,
+		MaxIdleConns:    cfg.Database.MaxIdleConns,
+		ConnMaxLifetime: cfg.Database.ConnMaxLifetime,
+		ConnMaxIdleTime: cfg.Database.ConnMaxIdleTime,
 	})
 	if err != nil {
 		manager.Run()
 		return nil, err
 	}
-	manager.Register("postgres", func(context.Context) error { pools.Close(); return nil })
+	manager.Register("mysql", func(context.Context) error { pools.Close(); return nil })
 
 	redisConn, err := redis.Connect(ctx, redis.Config{
 		URL:        cfg.Redis.URL,
@@ -126,10 +126,10 @@ func setup(processSuffix string) (*foundation, error) {
 }
 
 // opsServer builds the probes-and-metrics server with real dependency
-// checks. Both processes serve one; the worker uses MetricsPort+100.
+// checks; the worker uses MetricsPort+100.
 func (f *foundation) opsServer(port int) *health.Server {
 	ops := health.NewServer(strconv.Itoa(port))
-	ops.Register("postgres", func(ctx context.Context) error { return f.pools.Write.Ping(ctx) })
+	ops.Register("mysql", func(ctx context.Context) error { return f.pools.Write.PingContext(ctx) })
 	ops.Register("redis", func(ctx context.Context) error { return f.redis.Ping(ctx).Err() })
 	ops.Register("nats", func(context.Context) error {
 		if !f.bus.Conn.IsConnected() {
@@ -141,31 +141,11 @@ func (f *foundation) opsServer(port int) *health.Server {
 	return ops
 }
 
-// RunServer assembles and runs the API server process until SIGINT/SIGTERM
-// or a fatal component error.
+// RunServer assembles and runs the REST API server until SIGINT/SIGTERM or
+// a fatal component error.
 func RunServer() error {
 	f, err := setup("")
 	if err != nil {
-		return err
-	}
-
-	server, err := grpcserver.New(grpcserver.Config{
-		Port:                 f.cfg.App.GRPCPort,
-		MaxRecvMessageBytes:  f.cfg.Server.MaxRecvMessageBytes,
-		MaxConcurrentStreams: f.cfg.Server.MaxConcurrentStreams,
-		HandlerTimeout:       f.cfg.Server.HandlerTimeout,
-		TLSCertFile:          f.cfg.Server.TLSCertFile,
-		TLSKeyFile:           f.cfg.Server.TLSKeyFile,
-		TLSClientCAFile:      f.cfg.Server.TLSClientCAFile,
-		Reflection:           !f.cfg.IsProduction(),
-	}, f.log,
-		// Behind the gateway and mTLS, identity arrives as trusted headers.
-		// Streams need their own interceptor: they bypass the unary chain.
-		grpcserver.WithUnaryInterceptors(auth.TrustedHeaderInterceptor()),
-		grpcserver.WithStreamInterceptors(auth.TrustedHeaderStreamInterceptor()),
-	)
-	if err != nil {
-		f.shutdown.Run()
 		return err
 	}
 
@@ -174,22 +154,60 @@ func RunServer() error {
 		f.shutdown.Run()
 		return err
 	}
-	modules.RegisterAll(server.GRPC())
+
+	mux := http.NewServeMux()
+	modules.RoutesAll(mux)
 
 	// Initial policy load. Survivable on failure: the engine denies by
-	// default until a refresh succeeds, which is the safe direction.
+	// default until a refresh succeeds.
 	startCtx, cancelStart := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := modules.Authz.Start(startCtx); err != nil {
 		f.log.Warn().Err(err).Msg("authz: initial policy load failed; denying by default until refresh")
 	}
 	cancelStart()
 
+	verifier, err := buildVerifier(f.cfg, f.log)
+	if err != nil {
+		f.shutdown.Run()
+		return err
+	}
+
+	// The blacklist subscription lives for the whole process.
+	processCtx, stopProcess := context.WithCancel(context.Background())
+	f.shutdown.Register("blacklist-subscription", func(context.Context) error { stopProcess(); return nil })
+
+	blacklist := edge.NewTokenBlacklist(f.redis)
+	blacklist.Subscribe(processCtx)
+
+	handler := edge.BuildHandler(
+		f.cfg, f.log,
+		edge.NewRateLimiter(f.redis),
+		edge.NewAuthenticator(verifier, blacklist),
+		mux,
+	)
+
+	public := edge.NewServer(f.cfg, handler)
+	f.shutdown.Register("public-server", public.Stop)
+
 	ops := f.opsServer(f.cfg.App.MetricsPort)
 	f.shutdown.Register("ops-server", ops.Stop)
-	f.shutdown.Register("grpc-server", server.Stop)
 
-	f.log.Info().Int("grpc_port", f.cfg.App.GRPCPort).Int("ops_port", f.cfg.App.MetricsPort).Msg("server starting")
-	return runUntilSignal(f, server.Start, ops.Start)
+	f.log.Info().Int("http_port", f.cfg.App.HTTPPort).Int("ops_port", f.cfg.App.MetricsPort).Msg("server starting")
+	return runUntilSignal(f, public.Start, ops.Start)
+}
+
+// buildVerifier parses the configured public key. In development with no key
+// configured, verification is skipped (requests pass through anonymous) and
+// the gap is logged loudly.
+func buildVerifier(cfg *config.Config, log zerolog.Logger) (*jwt.Verifier, error) {
+	if cfg.JWT.PublicKeyPEM == "" {
+		if cfg.IsProduction() {
+			return nil, fmt.Errorf("bootstrap: JWT_PUBLIC_KEY_PEM required in production")
+		}
+		log.Warn().Msg("JWT_PUBLIC_KEY_PEM not set: requests pass through unauthenticated (development only)")
+		return nil, nil
+	}
+	return jwt.NewVerifier(jwt.Config{PublicKeyPEM: cfg.JWT.PublicKeyPEM, Issuer: cfg.JWT.Issuer})
 }
 
 // runUntilSignal starts each blocking component in its own goroutine and

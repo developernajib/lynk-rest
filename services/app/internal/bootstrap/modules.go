@@ -1,7 +1,7 @@
-// Package bootstrap is the service's composition root: it builds the
-// platform pieces, assembles modules, and owns the two process lifecycles
-// (server and worker). Adding a module touches exactly this file plus the
-// stream subject list.
+// Package bootstrap is the app's composition root: it builds the platform
+// pieces, assembles modules, and owns the two process lifecycles (server and
+// worker). Adding a module touches exactly this file plus the stream subject
+// list.
 package bootstrap
 
 import (
@@ -11,10 +11,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"net/http"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
-	"google.golang.org/grpc"
 
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/audit"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/authz"
@@ -22,23 +22,23 @@ import (
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/config"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/jwt"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/nats"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
 )
 
-// coreStream is the JetStream stream this service OWNS: only this service's
+// appStream is the JetStream stream this service OWNS: only this service's
 // worker declares it (EnsureStream); every consumer binds.
-const coreStream = "CORE_EVENTS"
+const appStream = "APP_EVENTS"
 
-// coreStreamSubjects must list every module's subject prefix. The worker
+// appStreamSubjects must list every module's subject prefix. The worker
 // converges the stream to exactly this list on boot.
-var coreStreamSubjects = []string{
+var appStreamSubjects = []string{
 	"example.>",
 	"identity.>",
 }
 
-// Modules holds every assembled module so the server can register handlers
-// and the worker can collect relays from one place.
+// Modules holds every assembled module so the server can mount routes and
+// the worker can collect runners from one place.
 type Modules struct {
 	Example  *example.Module
 	Identity *identity.Module
@@ -50,7 +50,7 @@ type Modules struct {
 func buildModules(
 	cfg *config.Config,
 	log zerolog.Logger,
-	pools *postgres.Pools,
+	pools *mysql.Pools,
 	redisClient *redis.Client,
 	bus *nats.Connection,
 ) (*Modules, error) {
@@ -81,15 +81,14 @@ func buildModules(
 			Log:        log,
 		}),
 		Authz: authzModule,
-		Audit: audit.New(audit.Dependencies{Pools: pools, Bus: bus, Log: log, Stream: coreStream}),
+		Audit: audit.New(audit.Dependencies{Pools: pools, Bus: bus, Log: log, Stream: appStream}),
 	}, nil
 }
 
 // buildSigner parses the configured RS256 key, or, in development only,
 // generates an EPHEMERAL keypair so the service boots without setup. Tokens
-// signed with an ephemeral key die on restart and verify nowhere else: the
-// gateway needs the matching JWT_PUBLIC_KEY_PEM to accept them. Production
-// config validation already required a real key.
+// signed with an ephemeral key die on restart. Production config validation
+// already required a real key.
 func buildSigner(cfg *config.Config, log zerolog.Logger) (*jwt.Signer, error) {
 	keyPEM := cfg.JWT.PrivateKeyPEM
 	if keyPEM == "" {
@@ -101,7 +100,7 @@ func buildSigner(cfg *config.Config, log zerolog.Logger) (*jwt.Signer, error) {
 			return nil, err
 		}
 		keyPEM = generated
-		log.Warn().Msg("JWT_PRIVATE_KEY_PEM not set: using an EPHEMERAL dev key (tokens die on restart and the gateway cannot verify them)")
+		log.Warn().Msg("JWT_PRIVATE_KEY_PEM not set: using an EPHEMERAL dev key (tokens die on restart)")
 	}
 
 	return jwt.NewSigner(jwt.Config{
@@ -123,12 +122,12 @@ func generateEphemeralKeyPEM() (string, error) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), nil
 }
 
-// RegisterAll mounts every module's gRPC service onto the server.
-func (m *Modules) RegisterAll(server *grpc.Server) {
-	m.Example.Register(server)
-	m.Identity.Register(server)
-	m.Authz.Register(server)
-	m.Audit.Register(server)
+// RoutesAll mounts every module's REST endpoints onto the mux.
+func (m *Modules) RoutesAll(mux *http.ServeMux) {
+	m.Example.Routes(mux)
+	m.Identity.Routes(mux)
+	m.Authz.Routes(mux)
+	m.Audit.Routes(mux)
 }
 
 // Runners returns every background loop the worker must run: outbox relays,

@@ -1,77 +1,76 @@
 package audit
 
 import (
-	"context"
-	"encoding/hex"
+	"net/http"
+	"strconv"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
-	auditv1 "github.com/developernajib/lynk-rest/services/app/internal/gen/proto/audit/v1"
 	db "github.com/developernajib/lynk-rest/services/app/internal/gen/db"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/apperror"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/auth"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/web"
 )
 
-// handler implements audit.v1.AuditService.
+// handler serves the audit REST API.
 type handler struct {
-	auditv1.UnimplementedAuditServiceServer
-
-	pools *postgres.Pools
+	pools *mysql.Pools
 }
 
-// ListAuditLog pages the ledger, newest first. Admin-only: the ledger spans
-// every module and every user.
-func (h *handler) ListAuditLog(ctx context.Context, req *auditv1.ListAuditLogRequest) (*auditv1.ListAuditLogResponse, error) {
-	principal, ok := auth.FromContext(ctx)
+// Routes mounts the module's endpoints.
+func (h *handler) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/admin/audit-log", h.list)
+}
+
+type entryResponse struct {
+	ID         int64     `json:"id"`
+	Subject    string    `json:"subject"`
+	Payload    string    `json:"payload"`
+	OccurredAt time.Time `json:"occurred_at"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// list pages the ledger, newest first. Admin-only: the ledger spans every
+// module and every user.
+func (h *handler) list(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.FromContext(r.Context())
 	if !ok {
-		return nil, apperror.New(apperror.KindUnauthenticated, "unauthenticated", "authentication required")
+		web.RespondError(w, r, apperror.New(apperror.KindUnauthenticated, "unauthenticated", "authentication required"))
+		return
 	}
 	if principal.Role != "admin" && principal.TokenType != "admin" {
-		return nil, apperror.New(apperror.KindPermissionDenied, "admin_required", "admin access required")
+		web.RespondError(w, r, apperror.New(apperror.KindPermissionDenied, "admin_required", "admin access required"))
+		return
 	}
 
-	limit := req.GetLimit()
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
 
-	rows, err := db.New(h.pools.Read()).ListAuditEntries(ctx, db.ListAuditEntriesParams{
-		Limit:         limit,
-		Offset:        req.GetOffset(),
-		SubjectPrefix: req.GetSubjectPrefix(),
+	rows, err := db.New(h.pools.Read()).ListAuditEntries(r.Context(), db.ListAuditEntriesParams{
+		SubjectPrefix: r.URL.Query().Get("subject_prefix"),
+		Limit:         int32(limit),  //nolint:gosec // clamped above
+		Offset:        int32(offset), //nolint:gosec // clamped above
 	})
 	if err != nil {
-		return nil, apperror.Wrap(err, apperror.KindInternal, "internal", "internal error")
+		web.RespondError(w, r, apperror.Wrap(err, apperror.KindInternal, "internal", "internal error"))
+		return
 	}
 
-	entries := make([]*auditv1.AuditEntry, 0, len(rows))
+	entries := make([]entryResponse, 0, len(rows))
 	for _, row := range rows {
-		entries = append(entries, &auditv1.AuditEntry{
-			Id:         uuidToString(row.ID),
+		entries = append(entries, entryResponse{
+			ID:         int64(row.ID), //nolint:gosec // ids fit int64
 			Subject:    row.Subject,
 			Payload:    string(row.Payload),
-			OccurredAt: timestamppb.New(row.OccurredAt.Time),
-			RecordedAt: timestamppb.New(row.RecordedAt.Time),
+			OccurredAt: row.OccurredAt,
+			RecordedAt: row.RecordedAt,
 		})
 	}
-	return &auditv1.ListAuditLogResponse{Entries: entries}, nil
-}
-
-func uuidToString(u pgtype.UUID) string {
-	if !u.Valid {
-		return ""
-	}
-	var s [36]byte
-	hex.Encode(s[:8], u.Bytes[:4])
-	s[8] = '-'
-	hex.Encode(s[9:13], u.Bytes[4:6])
-	s[13] = '-'
-	hex.Encode(s[14:18], u.Bytes[6:8])
-	s[18] = '-'
-	hex.Encode(s[19:23], u.Bytes[8:10])
-	s[23] = '-'
-	hex.Encode(s[24:], u.Bytes[10:])
-	return string(s[:])
+	web.Respond(w, http.StatusOK, map[string]any{"entries": entries})
 }

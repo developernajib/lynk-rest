@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -40,9 +41,10 @@ func NewAccessTokenSigner(signer *jwt.Signer) AccessTokenSigner {
 	return AccessTokenSigner{signer: signer}
 }
 
-// IssueAccessToken mints a user access token.
-func (s AccessTokenSigner) IssueAccessToken(userID, role string) (application.AccessToken, error) {
-	issued, err := s.signer.IssueAccessToken(userID, jwt.Claims{Role: role, TokenType: jwt.TokenTypeUser})
+// IssueAccessToken mints a user access token; the numeric user id becomes
+// the JWT's string subject claim.
+func (s AccessTokenSigner) IssueAccessToken(userID int64, role string) (application.AccessToken, error) {
+	issued, err := s.signer.IssueAccessToken(strconv.FormatInt(userID, 10), jwt.Claims{Role: role, TokenType: jwt.TokenTypeUser})
 	if err != nil {
 		return application.AccessToken{}, err
 	}
@@ -143,43 +145,44 @@ func NewRedisAPIKeyCache(client *redis.Client) *RedisAPIKeyCache {
 const apiKeyCacheTTL = 10 * time.Minute
 
 type cachedKey struct {
-	UserID string `json:"user_id"`
+	UserID int64  `json:"user_id"`
 	Role   string `json:"role"`
 }
 
 // Lookup returns a cached validation result.
-func (c *RedisAPIKeyCache) Lookup(ctx context.Context, keyHash string) (string, string, bool) {
+func (c *RedisAPIKeyCache) Lookup(ctx context.Context, keyHash string) (int64, string, bool) {
 	raw, err := c.client.Get(ctx, "apikey:cache:"+keyHash).Bytes()
 	if err != nil {
-		return "", "", false
+		return 0, "", false
 	}
 	var entry cachedKey
 	if err := json.Unmarshal(raw, &entry); err != nil {
-		return "", "", false
+		return 0, "", false
 	}
 	return entry.UserID, entry.Role, true
 }
 
 // Store caches a positive validation and indexes it by key id.
-func (c *RedisAPIKeyCache) Store(ctx context.Context, keyHash, keyID, userID, role string) {
+func (c *RedisAPIKeyCache) Store(ctx context.Context, keyHash string, keyID, userID int64, role string) {
 	raw, err := json.Marshal(cachedKey{UserID: userID, Role: role})
 	if err != nil {
 		return
 	}
 	pipe := c.client.TxPipeline()
 	pipe.Set(ctx, "apikey:cache:"+keyHash, raw, apiKeyCacheTTL)
-	pipe.Set(ctx, "apikey:byid:"+keyID, keyHash, apiKeyCacheTTL)
+	pipe.Set(ctx, "apikey:byid:"+strconv.FormatInt(keyID, 10), keyHash, apiKeyCacheTTL)
 	_, _ = pipe.Exec(ctx)
 }
 
 // Drop removes a key's cache entry via the reverse index so revocation is
 // immediate instead of waiting out the TTL.
-func (c *RedisAPIKeyCache) Drop(ctx context.Context, keyID string) {
-	hash, err := c.client.Get(ctx, "apikey:byid:"+keyID).Result()
+func (c *RedisAPIKeyCache) Drop(ctx context.Context, keyID int64) {
+	byID := "apikey:byid:" + strconv.FormatInt(keyID, 10)
+	hash, err := c.client.Get(ctx, byID).Result()
 	if err != nil {
 		return
 	}
-	_ = c.client.Del(ctx, "apikey:cache:"+hash, "apikey:byid:"+keyID).Err()
+	_ = c.client.Del(ctx, "apikey:cache:"+hash, byID).Err()
 }
 
 // RedisLoginThrottle implements account lockout: 5 failures in 15 minutes

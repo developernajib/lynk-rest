@@ -4,12 +4,10 @@ import (
 	"context"
 
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain/vo"
 )
 
 // ChangePassword swaps the credential after re-authentication and revokes
-// every session: a password change is exactly when existing sessions (a
-// possibly-compromised one among them) must die.
+// every session.
 type ChangePassword struct {
 	users    domain.UserRepository
 	sessions domain.RefreshTokenRepository
@@ -26,12 +24,8 @@ func NewChangePassword(users domain.UserRepository, sessions domain.RefreshToken
 
 // Execute re-authenticates with the current password before changing it, so
 // a hijacked logged-in session cannot lock the real owner out.
-func (uc *ChangePassword) Execute(ctx context.Context, userID, currentPassword, newPassword string) error {
-	id, err := vo.NewUserID(userID)
-	if err != nil {
-		return domain.ErrUserNotFound
-	}
-	user, err := uc.users.GetByID(ctx, id)
+func (uc *ChangePassword) Execute(ctx context.Context, userID int64, currentPassword, newPassword string) error {
+	user, err := uc.users.GetByID(ctx, userID)
 	if err != nil {
 		return err
 	}
@@ -52,7 +46,7 @@ func (uc *ChangePassword) Execute(ctx context.Context, userID, currentPassword, 
 		if err := uc.users.Update(ctx, user); err != nil {
 			return err
 		}
-		if err := uc.sessions.RevokeAllForUser(ctx, user.ID().String(), uc.clock.Now()); err != nil {
+		if err := uc.sessions.RevokeAllForUser(ctx, user.ID(), uc.clock.Now()); err != nil {
 			return err
 		}
 		return uc.events.Publish(ctx, user.PullEvents())

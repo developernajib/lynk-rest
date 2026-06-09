@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain/vo"
 )
 
 // GetProfile loads the authenticated user's profile.
@@ -18,10 +17,6 @@ func NewGetProfile(users domain.UserRepository) *GetProfile {
 }
 
 // Execute loads by the principal's id.
-func (uc *GetProfile) Execute(ctx context.Context, userID string) (*domain.User, error) {
-	id, err := vo.NewUserID(userID)
-	if err != nil {
-		return nil, domain.ErrUserNotFound
-	}
-	return uc.users.GetByID(ctx, id)
+func (uc *GetProfile) Execute(ctx context.Context, userID int64) (*domain.User, error) {
+	return uc.users.GetByID(ctx, userID)
 }

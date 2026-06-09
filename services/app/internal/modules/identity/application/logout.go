@@ -7,9 +7,8 @@ import (
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
 )
 
-// Logout ends a session: the refresh token is revoked in the database and
-// the access token's jti is blacklisted until it would expire anyway, so
-// both halves of the pair die together.
+// Logout ends a session: the refresh token is revoked and the access
+// token's jti is blacklisted until it would expire anyway.
 type Logout struct {
 	sessions  domain.RefreshTokenRepository
 	opaque    OpaqueTokens
@@ -34,7 +33,7 @@ func (uc *Logout) Execute(ctx context.Context, refreshRaw, accessTokenID string)
 
 	if accessTokenID != "" {
 		// The blacklist TTL is the full access lifetime: marginally generous
-		// (the token may be older), maximally simple, and self-cleaning.
+		// and self-cleaning.
 		if err := uc.blacklist.Revoke(ctx, accessTokenID, uc.accessTTL); err != nil {
 			return err
 		}

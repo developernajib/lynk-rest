@@ -1,50 +1,46 @@
 // Package example is the copy-me module template: a complete DDD hexagon
-// (domain, application, adapter, infrastructure) with a transactional outbox.
-// To start a real module, copy this directory, rename the aggregate, and
-// register the new module in bootstrap.
+// with a transactional outbox behind a REST adapter. To start a real module,
+// copy this directory, rename the aggregate, and register the new module in
+// bootstrap.
 package example
 
 import (
-	"google.golang.org/grpc"
+	"net/http"
 
 	"github.com/rs/zerolog"
 
-	examplev1 "github.com/developernajib/lynk-rest/services/app/internal/gen/proto/example/v1"
-	exampleadapter "github.com/developernajib/lynk-rest/services/app/internal/modules/example/adapter/grpc"
+	examplehttp "github.com/developernajib/lynk-rest/services/app/internal/modules/example/adapter/http"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/example/application"
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/example/infrastructure"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/clock"
+	"github.com/developernajib/lynk-rest/services/app/internal/platform/mysql"
 	"github.com/developernajib/lynk-rest/services/app/internal/platform/nats"
-	"github.com/developernajib/lynk-rest/services/app/internal/platform/postgres"
 )
 
-// Dependencies is everything the module needs from the platform. A struct
-// (not positional args) keeps wiring readable as modules grow.
+// Dependencies is everything the module needs from the platform.
 type Dependencies struct {
-	Pools *postgres.Pools
+	Pools *mysql.Pools
 	Bus   *nats.Connection
 	Log   zerolog.Logger
 	// Access is the ABAC engine adapted onto this module's port.
-	Access exampleadapter.AccessChecker
+	Access examplehttp.AccessChecker
 }
 
 // Module is the assembled example module.
 type Module struct {
-	handler *exampleadapter.Handler
+	handler *examplehttp.Handler
 	relay   *infrastructure.OutboxRelay
 }
 
-// New assembles the module: infrastructure adapters into application ports
-// into the gRPC handler. This is the module's composition root.
+// New assembles the module's composition root.
 func New(deps Dependencies) *Module {
 	notes := infrastructure.NewNoteRepository(deps.Pools)
 	events := infrastructure.NewOutboxPublisher(deps.Pools)
-	uow := postgres.NewTxManager(deps.Pools.Write)
+	uow := mysql.NewTxManager(deps.Pools.Write)
 	systemClock := clock.System{}
-	ids := infrastructure.UUIDGenerator{}
 
-	handler := exampleadapter.NewHandler(
-		application.NewCreateNote(notes, events, uow, systemClock, ids),
+	handler := examplehttp.NewHandler(
+		application.NewCreateNote(notes, events, uow, systemClock),
 		application.NewGetNote(notes),
 		application.NewUpdateNote(notes, events, uow, systemClock),
 		application.NewListNotes(notes),
@@ -57,10 +53,9 @@ func New(deps Dependencies) *Module {
 	}
 }
 
-// Register mounts the module's gRPC service; called by bootstrap on the
-// server process.
-func (m *Module) Register(server *grpc.Server) {
-	examplev1.RegisterExampleServiceServer(server, m.handler)
+// Routes mounts the module's REST endpoints; called by bootstrap.
+func (m *Module) Routes(mux *http.ServeMux) {
+	m.handler.Routes(mux)
 }
 
 // Relay returns the outbox relay; the worker process runs it.

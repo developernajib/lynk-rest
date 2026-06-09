@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain"
-	"github.com/developernajib/lynk-rest/services/app/internal/modules/identity/domain/vo"
 )
 
 // SetUserRole reassigns a user's role attribute. The admin guard lives in
@@ -23,15 +22,10 @@ func NewSetUserRole(users domain.UserRepository, events EventPublisher, uow Unit
 
 // Execute loads the user, changes the role, and persists state + event
 // atomically.
-func (uc *SetUserRole) Execute(ctx context.Context, userID, role string) (*domain.User, error) {
-	id, err := vo.NewUserID(userID)
-	if err != nil {
-		return nil, domain.ErrUserNotFound
-	}
-
+func (uc *SetUserRole) Execute(ctx context.Context, userID int64, role string) (*domain.User, error) {
 	var updated *domain.User
-	err = uc.uow.WithinTransaction(ctx, func(ctx context.Context) error {
-		user, err := uc.users.GetByID(ctx, id)
+	err := uc.uow.WithinTransaction(ctx, func(ctx context.Context) error {
+		user, err := uc.users.GetByID(ctx, userID)
 		if err != nil {
 			return err
 		}

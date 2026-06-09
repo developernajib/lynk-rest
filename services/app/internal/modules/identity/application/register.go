@@ -14,28 +14,18 @@ type Register struct {
 	events EventPublisher
 	uow    UnitOfWork
 	clock  Clock
-	ids    IDGenerator
 }
 
 // NewRegister wires the use case.
-func NewRegister(users domain.UserRepository, hasher PasswordHasher, events EventPublisher, uow UnitOfWork, clock Clock, ids IDGenerator) *Register {
-	return &Register{users: users, hasher: hasher, events: events, uow: uow, clock: clock, ids: ids}
+func NewRegister(users domain.UserRepository, hasher PasswordHasher, events EventPublisher, uow UnitOfWork, clock Clock) *Register {
+	return &Register{users: users, hasher: hasher, events: events, uow: uow, clock: clock}
 }
 
 // Execute validates, hashes the password, and persists user + event in one
-// transaction. The unique email index is the real duplicate guard: a
-// look-before-insert check would race concurrent registrations.
+// transaction. The unique email index is the real duplicate guard, and the
+// event publishes after Create so it carries the database-assigned id.
 func (uc *Register) Execute(ctx context.Context, email, password, fullName string) (*domain.User, error) {
 	address, err := vo.NewEmail(email)
-	if err != nil {
-		return nil, err
-	}
-
-	rawID, err := uc.ids.NewID()
-	if err != nil {
-		return nil, err
-	}
-	userID, err := vo.NewUserID(rawID)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +35,7 @@ func (uc *Register) Execute(ctx context.Context, email, password, fullName strin
 		return nil, err
 	}
 
-	user, err := domain.NewUser(userID, address, hash, fullName, uc.clock.Now())
+	user, err := domain.NewUser(address, hash, fullName, uc.clock.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +44,13 @@ func (uc *Register) Execute(ctx context.Context, email, password, fullName strin
 		if err := uc.users.Create(ctx, user); err != nil {
 			return err
 		}
-		return uc.events.Publish(ctx, user.PullEvents())
+		return uc.events.Publish(ctx, []domain.Event{domain.UserRegistered{
+			UserID:     user.ID(),
+			Email:      user.Email().String(),
+			FullName:   user.FullName(),
+			Role:       user.Role(),
+			OccurredAt: user.CreatedAt(),
+		}})
 	})
 	if err != nil {
 		return nil, err

@@ -21,10 +21,8 @@ func NewLogin(users domain.UserRepository, hasher PasswordHasher, throttle Login
 }
 
 // Execute checks the lockout, verifies credentials, and issues tokens.
-//
 // Unknown email and wrong password follow the SAME path to the SAME error,
-// and the throttle records both, so neither timing, wording, nor lockout
-// behavior reveals whether an account exists.
+// so nothing reveals whether an account exists.
 func (uc *Login) Execute(ctx context.Context, email, password string) (*domain.User, TokenPair, error) {
 	if !uc.throttle.Allowed(ctx, email) {
 		return nil, TokenPair{}, domain.ErrAccountLocked
