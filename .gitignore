@@ -1,0 +1,11 @@
+# Secrets / local env
+.env
+*.pem
+
+# Build output
+bin/
+tmp/
+*.exe
+
+# OS / editor noise
+.DS_Store
