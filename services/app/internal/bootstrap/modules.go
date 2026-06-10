@@ -85,41 +85,52 @@ func buildModules(
 	}, nil
 }
 
-// buildSigner parses the configured RS256 key, or, in development only,
-// generates an EPHEMERAL keypair so the service boots without setup. Tokens
-// signed with an ephemeral key die on restart. Production config validation
-// already required a real key.
-func buildSigner(cfg *config.Config, log zerolog.Logger) (*jwt.Signer, error) {
-	keyPEM := cfg.JWT.PrivateKeyPEM
-	if keyPEM == "" {
-		if cfg.IsProduction() {
-			return nil, fmt.Errorf("bootstrap: JWT_PRIVATE_KEY_PEM required in production")
-		}
-		generated, err := generateEphemeralKeyPEM()
-		if err != nil {
-			return nil, err
-		}
-		keyPEM = generated
-		log.Warn().Msg("JWT_PRIVATE_KEY_PEM not set: using an EPHEMERAL dev key (tokens die on restart)")
+// buildSigner parses the RS256 private key; setup resolved the material
+// (configured or ephemeral) before this runs.
+func buildSigner(cfg *config.Config, _ zerolog.Logger) (*jwt.Signer, error) {
+	if cfg.JWT.PrivateKeyPEM == "" {
+		return nil, fmt.Errorf("bootstrap: JWT private key missing after key resolution")
 	}
-
 	return jwt.NewSigner(jwt.Config{
-		PrivateKeyPEM:  keyPEM,
+		PrivateKeyPEM:  cfg.JWT.PrivateKeyPEM,
 		Issuer:         cfg.JWT.Issuer,
 		AccessTokenTTL: cfg.JWT.AccessTokenTTL,
 	})
 }
 
-func generateEphemeralKeyPEM() (string, error) {
+// resolveKeys fills cfg.JWT with a usable RS256 pair. Configured keys win;
+// in development with nothing configured an EPHEMERAL pair is generated, so
+// signing AND verification work out of the box (tokens die on restart).
+// Production reaching this without keys is a config-validation gap, treated
+// as an error.
+func resolveKeys(cfg *config.Config, log zerolog.Logger) error {
+	if cfg.JWT.PrivateKeyPEM != "" {
+		if cfg.JWT.PublicKeyPEM == "" {
+			return fmt.Errorf("bootstrap: JWT_PUBLIC_KEY_PEM must be set together with JWT_PRIVATE_KEY_PEM")
+		}
+		return nil
+	}
+	if cfg.IsProduction() {
+		return fmt.Errorf("bootstrap: JWT_PRIVATE_KEY_PEM required in production")
+	}
+
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return "", fmt.Errorf("bootstrap: generate ephemeral key: %w", err)
+		return fmt.Errorf("bootstrap: generate ephemeral key: %w", err)
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
+	privDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return "", fmt.Errorf("bootstrap: marshal ephemeral key: %w", err)
+		return fmt.Errorf("bootstrap: marshal ephemeral private key: %w", err)
 	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), nil
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return fmt.Errorf("bootstrap: marshal ephemeral public key: %w", err)
+	}
+
+	cfg.JWT.PrivateKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER}))
+	cfg.JWT.PublicKeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}))
+	log.Warn().Msg("JWT keys not set: using an EPHEMERAL dev pair (tokens die on restart)")
+	return nil
 }
 
 // RoutesAll mounts every module's REST endpoints onto the mux.

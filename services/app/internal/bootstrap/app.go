@@ -62,6 +62,12 @@ func setup(processSuffix string) (*foundation, error) {
 
 	manager := shutdown.NewManager(log, 20*time.Second)
 
+	// Resolve the RS256 pair before anything signs or verifies: configured
+	// keys, or an ephemeral dev pair shared by signer and verifier.
+	if err := resolveKeys(cfg, log); err != nil {
+		return nil, err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), initTimeout)
 	defer cancel()
 
@@ -166,7 +172,7 @@ func RunServer() error {
 	}
 	cancelStart()
 
-	verifier, err := buildVerifier(f.cfg, f.log)
+	verifier, err := jwt.NewVerifier(jwt.Config{PublicKeyPEM: f.cfg.JWT.PublicKeyPEM, Issuer: f.cfg.JWT.Issuer})
 	if err != nil {
 		f.shutdown.Run()
 		return err
@@ -194,20 +200,6 @@ func RunServer() error {
 
 	f.log.Info().Int("http_port", f.cfg.App.HTTPPort).Int("ops_port", f.cfg.App.MetricsPort).Msg("server starting")
 	return runUntilSignal(f, public.Start, ops.Start)
-}
-
-// buildVerifier parses the configured public key. In development with no key
-// configured, verification is skipped (requests pass through anonymous) and
-// the gap is logged loudly.
-func buildVerifier(cfg *config.Config, log zerolog.Logger) (*jwt.Verifier, error) {
-	if cfg.JWT.PublicKeyPEM == "" {
-		if cfg.IsProduction() {
-			return nil, fmt.Errorf("bootstrap: JWT_PUBLIC_KEY_PEM required in production")
-		}
-		log.Warn().Msg("JWT_PUBLIC_KEY_PEM not set: requests pass through unauthenticated (development only)")
-		return nil, nil
-	}
-	return jwt.NewVerifier(jwt.Config{PublicKeyPEM: cfg.JWT.PublicKeyPEM, Issuer: cfg.JWT.Issuer})
 }
 
 // runUntilSignal starts each blocking component in its own goroutine and
