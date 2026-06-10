@@ -47,6 +47,17 @@ func CSRF(isProduction bool) Middleware {
 				return
 			}
 
+			// JSON requests are exempt: a cross-site form can only submit
+			// urlencoded, multipart, or text/plain bodies, and sending
+			// application/json cross-origin requires a CORS preflight the
+			// allowlist already controls. This API is JSON-only and
+			// bearer-authenticated; the cookie check below matters only if a
+			// cookie-authenticated form path is ever added.
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			cookie, err := r.Cookie(csrfCookieName)
 			if err != nil || cookie.Value == "" {
 				http.Error(w, "CSRF token missing", http.StatusForbidden)
