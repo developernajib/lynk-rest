@@ -1,45 +1,48 @@
-# lynk
+# lynk-rest
 
-A production-ready Go boilerplate you clone to start a real project. It ships
-a gateway with a hardened HTTP edge and a gRPC-Web bridge, a modular-monolith
-core service built with DDD that extracts into microservices mechanically, a
-React frontend, and the operational glue around them: migrations, seeding,
-hot reload, Docker, CI, and supply-chain scanning.
+A production-ready Go + React boilerplate for converting a Laravel
+application: **REST + JSON** over a hardened stdlib HTTP server, **MySQL**
+with sqlc and `BIGINT AUTO_INCREMENT` ids, Laravel-style validation errors
+(422 with a field map), and the full lynk security and eventing stack
+underneath: argon2id auth with rotating refresh tokens, ABAC policies in
+CEL, transactional outbox to NATS JetStream, an audit ledger, leader-leased
+jobs, OpenTelemetry, Docker, CI, and supply-chain scanning.
 
-## What you get out of the box
-
-| Area          | Included                                                                                                                                                                                             |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Edge          | Security headers with CSP nonce, CORS allowlist, CSRF double-submit, 3-level sliding-window rate limiting, HTTPS redirect, gzip, body limits, request correlation                                    |
-| Auth          | Argon2id passwords, RS256 access tokens, rotating opaque refresh tokens, account lockout, logout with token blacklisting (Bloom-filter fronted), API keys, OTP password reset and email verification |
-| Authorization | ABAC policy engine: CEL expressions stored in the database, deny by default, runtime editable                                                                                                        |
-| Data          | PostgreSQL with sqlc, write/read pool split with replica round-robin, optimistic locking, transactional outbox                                                                                       |
-| Eventing      | NATS JetStream, outbox relays, durable consumers, an audit ledger built by subscription                                                                                                              |
-| Observability | OpenTelemetry traces and metrics end to end (browser request to event consumer), Prometheus fallback, structured logs with trace correlation                                                         |
-| Frontend      | React + Vite + TypeScript with generated gRPC-Web clients                                                                                                                                            |
-| Ops           | Docker Compose, distroless images with healthchecks, Makefile, Air hot reload, GitHub Actions CI, gitleaks, Dependabot, Trivy                                                                        |
-
-## Start here
-
-1. [Getting started](docs/01-getting-started.md): from clone to a running stack.
-2. [Architecture](docs/02-architecture.md): how the pieces fit.
-3. [The DDD guide](docs/03-ddd-guide.md): how to build features the way this codebase expects.
-4. [Modular monolith](docs/04-modular-monolith.md): the module rules and how extraction stays cheap.
-5. [Adding a service](docs/05-adding-a-service.md): a full walkthrough using an order service.
-6. [Security](docs/06-security.md): the threat model and every control.
-7. [Operations](docs/07-operations.md): running, migrating, observing, deploying.
+Derived from [lynk](../lynk) (the gRPC + PostgreSQL + UUIDv7 parent). One
+deployable `services/app` carries the edge middleware AND the modular
+monolith (the Laravel shape); a separate worker binary runs relays,
+consumers, and jobs.
 
 ## Quick start
 
 ```bash
-scripts/rename-module.sh github.com/you/yourapp   # optional, do it first
-make infra-up                                     # postgres + redis + nats
+scripts/rename-module.sh github.com/you/yourapp   # make it yours first
+make infra-up                                     # mysql + redis + nats
 make migrate-up
-make db-seed                                      # creates the dev admin
-make dev-core                                     # terminal 1
-make dev-core-worker                              # terminal 2
-make dev-gateway                                  # terminal 3
-cd frontend && npm install && npm run dev         # terminal 4
+make db-seed                                      # dev admin (prints password once)
+make dev                                          # terminal 1: API on :8080
+make dev-worker                                   # terminal 2
+cd frontend && npm install && npm run dev         # terminal 3: UI on :5173
 ```
 
-Open http://localhost:5173, register a user, write a note.
+## API surface
+
+| Area | Endpoints |
+|---|---|
+| Auth | POST /api/v1/auth/register · login · refresh · logout · password/forgot · password/reset · email/request · email/verify |
+| Account | GET /api/v1/me · PUT /api/v1/me/password |
+| API keys | POST/GET /api/v1/api-keys · DELETE /api/v1/api-keys/{id} · POST /api/v1/api-keys/validate |
+| Notes (example module) | POST/GET /api/v1/notes · GET/PUT /api/v1/notes/{id} |
+| ABAC | POST /api/v1/authz/check · GET/PUT /api/v1/admin/policies · DELETE /api/v1/admin/policies/{name} |
+| Admin | PUT /api/v1/admin/users/{id}/role · GET /api/v1/admin/audit-log |
+
+Errors: `{"error":{"code":"...","message":"..."}}`; validation failures:
+`422 {"message":"validation failed","errors":{"field":["..."]}}`.
+
+## Docs
+
+`docs/` was inherited from lynk and still describes the parent (gRPC,
+PostgreSQL, UUIDs). The architecture concepts (modules, DDD layers, outbox,
+extraction discipline, security controls) all still apply; transport and
+database specifics differ as described above. A rewritten doc set for this
+variant is pending.

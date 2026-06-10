@@ -1,6 +1,4 @@
-# CI: per-service build/vet/lint/vuln matrix plus proto lint and breaking-
-# change detection. Services are independent modules, so each matrix entry
-# works inside its own directory.
+# CI: build/vet/lint/vuln for the app, secret scanning, and image scanning.
 name: ci
 
 on:
@@ -14,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [core, gateway]
+        service: [app]
     defaults:
       run:
         working-directory: services/${{ matrix.service }}
@@ -35,19 +33,6 @@ jobs:
         with:
           working-directory: services/${{ matrix.service }}
 
-  proto:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: bufbuild/buf-action@v1
-        with:
-          input: services/core
-          # Lint always; breaking-change detection compares against main.
-          lint: true
-          breaking: ${{ github.event_name == 'pull_request' }}
-          breaking_against: "https://github.com/${{ github.repository }}.git#branch=main,subdir=services/core"
-          push: false
-
   secrets:
     runs-on: ubuntu-latest
     steps:
@@ -64,15 +49,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [core, gateway]
+        service: [app]
     steps:
       - uses: actions/checkout@v4
       - name: Build image
-        run: docker build -t lynk-${{ matrix.service }}:ci services/${{ matrix.service }}
+        run: docker build -t lynk-rest-${{ matrix.service }}:ci services/${{ matrix.service }}
       - name: Scan image
         uses: aquasecurity/trivy-action@0.31.0
         with:
-          image-ref: lynk-${{ matrix.service }}:ci
+          image-ref: lynk-rest-${{ matrix.service }}:ci
           format: table
           exit-code: "1"
           severity: CRITICAL,HIGH

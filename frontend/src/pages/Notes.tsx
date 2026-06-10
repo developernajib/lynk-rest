@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
-import type { Note } from "../gen/example/v1/example_pb";
-import { notes } from "../transport";
+import { api, type Note } from "../api";
 
 export default function Notes() {
   const [items, setItems] = useState<Note[]>([]);
@@ -11,7 +10,7 @@ export default function Notes() {
 
   const refresh = useCallback(async () => {
     try {
-      const response = await notes.listNotes({ limit: 50, offset: 0 });
+      const response = await api.listNotes();
       setItems(response.notes);
     } catch (err) {
       setError(err instanceof Error ? err.message : "request failed");
@@ -26,7 +25,7 @@ export default function Notes() {
     event.preventDefault();
     setError("");
     try {
-      await notes.createNote({ title, body });
+      await api.createNote(title, body);
       setTitle("");
       setBody("");
       await refresh();
@@ -42,12 +41,7 @@ export default function Notes() {
     if (!next || next === note.title) return;
     setError("");
     try {
-      await notes.updateNote({
-        id: note.id,
-        title: next,
-        body: note.body,
-        version: note.version,
-      });
+      await api.updateNote(note.id, next, note.body, note.version);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "request failed");
@@ -76,7 +70,7 @@ export default function Notes() {
           <li key={note.id}>
             <div>
               <strong>{note.title}</strong>
-              <span className="muted"> v{String(note.version)}</span>
+              <span className="muted"> v{note.version}</span>
             </div>
             <p>{note.body}</p>
             <button className="link" onClick={() => rename(note)}>

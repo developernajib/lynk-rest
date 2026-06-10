@@ -8,7 +8,7 @@
 # revertable diff.
 set -euo pipefail
 
-OLD="github.com/developernajib/lynk"
+OLD="github.com/developernajib/lynk-rest"
 NEW="${1:?usage: rename-module.sh <new module base, e.g. github.com/you/yourapp>}"
 
 if [[ -n "$(git status --porcelain)" ]]; then

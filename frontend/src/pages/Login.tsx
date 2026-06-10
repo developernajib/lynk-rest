@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from "react";
 
-import type { User } from "../gen/identity/v1/identity_pb";
-import { identity, setTokens } from "../transport";
+import { api, ValidationError, type User } from "../api";
 
 type Props = {
   onLogin: (user: User) => void;
@@ -21,15 +20,17 @@ export default function Login({ onLogin }: Props) {
     setBusy(true);
     try {
       if (mode === "register") {
-        await identity.register({ email, password, fullName });
+        await api.register(email, password, fullName);
       }
-      const response = await identity.login({ email, password });
-      setTokens(response.accessToken, response.refreshToken);
-      if (response.user) {
-        onLogin(response.user);
-      }
+      onLogin(await api.login(email, password));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "request failed");
+      if (err instanceof ValidationError) {
+        setError(Object.entries(err.fields)
+          .map(([field, msgs]) => `${field}: ${msgs.join(", ")}`)
+          .join("; "));
+      } else {
+        setError(err instanceof Error ? err.message : "request failed");
+      }
     } finally {
       setBusy(false);
     }

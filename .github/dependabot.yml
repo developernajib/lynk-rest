@@ -1,18 +1,9 @@
-# Automated dependency PRs: one ecosystem per entry, weekly, so upgrades are
-# deliberate reviews instead of silent drift.
+# Automated dependency PRs: one ecosystem per entry, weekly.
 version: 2
 
 updates:
   - package-ecosystem: gomod
-    directory: /services/core
-    schedule:
-      interval: weekly
-    groups:
-      go-deps:
-        patterns: ["*"]
-
-  - package-ecosystem: gomod
-    directory: /services/gateway
+    directory: /services/app
     schedule:
       interval: weekly
     groups:
@@ -28,9 +19,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: docker
-    directories:
-      - /services/core
-      - /services/gateway
+    directory: /services/app
     schedule:
       interval: weekly
 
